@@ -11,6 +11,7 @@ Adapted from SpliceAI training script. Key changes:
 import argparse
 import logging
 import os
+import re
 import sys
 import json
 
@@ -183,6 +184,58 @@ def get_model(args, in_channels):
         in_channels=in_channels, mid_channels=args.mid_channels,
         out_channels=3, dropout=args.dropout,
     )
+
+
+_CKPT_RE = re.compile(r"^model_epoch_(\d+)\.pth$")
+
+
+def find_latest_checkpoint(output_dir):
+    """Return (path, epoch) of the highest-numbered model_epoch_*.pth, or (None, 0)."""
+    if not os.path.isdir(output_dir):
+        return None, 0
+    best = (None, 0)
+    for name in os.listdir(output_dir):
+        m = _CKPT_RE.match(name)
+        if not m:
+            continue
+        ep = int(m.group(1))
+        if ep > best[1]:
+            best = (os.path.join(output_dir, name), ep)
+    return best
+
+
+def load_checkpoint(path, model, optimizer, scheduler, device, logger):
+    """
+    Load a checkpoint and restore training state.
+
+    Supports two formats:
+      - rich dict: {"model", "optimizer", "scheduler", "epoch", "best_val_loss",
+                    "torch_rng_state", "numpy_rng_state"}
+      - legacy: a bare model state_dict (older runs). Optimizer/scheduler/RNG
+        are not restored; the caller is expected to fast-forward the scheduler.
+    """
+    ckpt = torch.load(path, map_location=device)
+    if isinstance(ckpt, dict) and "model" in ckpt:
+        model.load_state_dict(ckpt["model"])
+        if "optimizer" in ckpt:
+            optimizer.load_state_dict(ckpt["optimizer"])
+        if "scheduler" in ckpt:
+            scheduler.load_state_dict(ckpt["scheduler"])
+        if "torch_rng_state" in ckpt:
+            torch.set_rng_state(ckpt["torch_rng_state"].cpu())
+        if "numpy_rng_state" in ckpt:
+            np.random.set_state(ckpt["numpy_rng_state"])
+        epoch = int(ckpt.get("epoch", 0))
+        best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
+        legacy = False
+    else:
+        # Bare state_dict from older runs.
+        model.load_state_dict(ckpt)
+        epoch = 0
+        best_val_loss = float("inf")
+        legacy = True
+    logger.info("Loaded checkpoint %s (legacy=%s)", path, legacy)
+    return epoch, best_val_loss, legacy
 
 
 def compute_class_weights(dataset):
@@ -442,7 +495,49 @@ def train(args, logger):
     csv_path = os.path.join(args.output_dir, "metrics.csv")
     json_path = os.path.join(args.output_dir, "metrics.json")
 
-    epoch_pbar = tqdm(range(args.num_epochs), desc="epochs", unit="epoch", file=sys.stderr)
+    # --- Resume support ---
+    # If a previous run left checkpoints in output_dir, pick up from the latest one.
+    start_epoch = 0
+    ckpt_path, ckpt_epoch = find_latest_checkpoint(args.output_dir)
+    if ckpt_path is not None:
+        loaded_epoch, loaded_best, legacy = load_checkpoint(
+            ckpt_path, model, optimizer, scheduler, device, logger
+        )
+        # Trust the filename when the checkpoint dict has no epoch (legacy path).
+        start_epoch = loaded_epoch if loaded_epoch > 0 else ckpt_epoch
+        best_val_loss = loaded_best
+        if legacy:
+            # Older checkpoints didn't save scheduler state — fast-forward it.
+            for _ in range(start_epoch):
+                scheduler.step()
+        # Restore prior metrics history so the JSON keeps a single timeline.
+        if os.path.exists(json_path):
+            try:
+                with open(json_path, "r", encoding="utf-8") as f:
+                    metrics_history = json.load(f)
+                # Drop any rows beyond the resume point in case the run died mid-epoch.
+                metrics_history = [r for r in metrics_history if r.get("epoch", 0) <= start_epoch]
+                if best_val_loss == float("inf"):
+                    val_losses = [r["val"]["loss"] for r in metrics_history if "val" in r and "loss" in r["val"]]
+                    if val_losses:
+                        best_val_loss = min(val_losses)
+            except (json.JSONDecodeError, OSError) as e:
+                logger.warning("Could not reload metrics.json (%s) — starting fresh history.", e)
+                metrics_history = []
+        logger.info(
+            "Resuming training from epoch %d (best_val_loss=%.6f)",
+            start_epoch + 1, best_val_loss,
+        )
+        if start_epoch >= args.num_epochs:
+            logger.info("Latest checkpoint already at/past num_epochs (%d) — nothing to do.",
+                        args.num_epochs)
+            return
+
+    epoch_pbar = tqdm(
+        range(start_epoch, args.num_epochs),
+        desc="epochs", unit="epoch", file=sys.stderr,
+        initial=start_epoch, total=args.num_epochs,
+    )
     for epoch in epoch_pbar:
         train_metrics = run_epoch(
             model, train_loader, criterion, optimizer, device, train=True, flank=args.flank
@@ -479,8 +574,11 @@ def train(args, logger):
                 sub = m.get(prf_type, {})
                 for key in ["topk_acc", "pr_auc", "roc_auc", "best_f1", "n_positive"]:
                     row[f"{split}_{prf_type}_{key}"] = sub.get(key, float("nan"))
+        # Append to CSV; only write the header when the file doesn't exist yet
+        # so resumed runs don't clobber prior rows or duplicate the header.
+        write_header = not os.path.exists(csv_path)
         pd.DataFrame([row]).to_csv(
-            csv_path, mode="w" if epoch == 0 else "a", header=(epoch == 0), index=False
+            csv_path, mode="a", header=write_header, index=False
         )
 
         current_lr = optimizer.param_groups[0]["lr"]
@@ -517,10 +615,21 @@ def train(args, logger):
             torch.save(model.state_dict(), best_path)
             logger.info("  New best val loss: %.6f — saved to %s", best_val_loss, best_path)
 
-        # Save checkpoint
+        # Save checkpoint (rich dict so the run can resume from this exact point).
         if (epoch + 1) % 2 == 0:
             checkpoint_path = os.path.join(args.output_dir, f"model_epoch_{epoch + 1}.pth")
-            torch.save(model.state_dict(), checkpoint_path)
+            torch.save(
+                {
+                    "epoch": epoch + 1,
+                    "model": model.state_dict(),
+                    "optimizer": optimizer.state_dict(),
+                    "scheduler": scheduler.state_dict(),
+                    "best_val_loss": best_val_loss,
+                    "torch_rng_state": torch.get_rng_state(),
+                    "numpy_rng_state": np.random.get_state(),
+                },
+                checkpoint_path,
+            )
             logger.info("Model checkpoint saved to %s", checkpoint_path)
 
         scheduler.step()
