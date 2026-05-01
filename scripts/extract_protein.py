@@ -51,7 +51,7 @@ DATA_SEARCH_DIRS = [
 
 # Default column names
 COL_ACCESSION = "accession_id"
-COL_SITE = "prf_position"
+COL_SITE = "top3_pos"
 
 PROTEIN_FIELDS = ["protein_id", "protein_name", "protein_sequence"]
 
