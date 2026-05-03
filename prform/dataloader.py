@@ -44,8 +44,9 @@ class PRFDataset(Dataset):
     fraction : float
         Fraction of data to use (for quick experiments). Default: 1.0.
     flank : int
-        Expected flank size. Used only for validation logging; the actual
-        flank is baked into the data file. Default: 5000.
+        Flank size to expose to the model. Each X tensor is trimmed
+        symmetrically so that its length is exactly ``block_len + 2*flank``.
+        Must be ``<=`` the flank baked into the data file. Default: 5000.
 
     Attributes
     ----------
@@ -73,6 +74,28 @@ class PRFDataset(Dataset):
             raise ValueError(
                 f"Unsupported file format: {path}. Expected .pkl or .h5"
             )
+
+        # Infer the flank baked into the data file from (L_X - L_Y) / 2 and
+        # set up symmetric trim so __getitem__ returns X of length
+        # block_len + 2*self.flank, matching what the model expects.
+        if self.format == "h5":
+            L_X = self._X.shape[1]
+            L_Y = self._Y.shape[1]
+        else:
+            L_X = self.records[0]["sequence"].shape[0]
+            L_Y = self.records[0]["y"].shape[0]
+        if (L_X - L_Y) % 2 != 0:
+            raise ValueError(
+                f"Asymmetric data in {path}: X length {L_X} - Y length {L_Y} is odd"
+            )
+        self.data_flank = (L_X - L_Y) // 2
+        if self.flank > self.data_flank:
+            raise ValueError(
+                f"Requested flank={self.flank} exceeds dataset flank "
+                f"({self.data_flank}) baked into {path}. "
+                f"Recreate the dataset with at least flank={self.flank}."
+            )
+        self._trim = self.data_flank - self.flank
 
     def _init_pkl(self, path, fraction):
         """Load pickle format: list of dicts with 'sequence' and 'y'."""
@@ -149,6 +172,11 @@ class PRFDataset(Dataset):
 
         x = np.asarray(x, dtype=np.float32)              # (L, C)
         y = np.asarray(y, dtype=np.float32)              # (block_len, K)
+
+        # Trim X symmetrically so its length matches block_len + 2*self.flank.
+        # The augmentor (configured with the same self.flank) sees the trimmed view.
+        if self._trim > 0:
+            x = x[self._trim:-self._trim]                # (block_len + 2*flank, C)
 
         # Apply on-the-fly augmentation (train only; caller passes None for val/test)
         if self.augmentor is not None:
