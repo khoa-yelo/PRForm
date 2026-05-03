@@ -25,6 +25,9 @@ from torch.utils.data import DataLoader
 
 from dataloader import PRFDataset
 from model import PRForm_10k, PRForm_2k, PRForm_400nt, PRForm_80nt
+from model_v2 import (
+    PRFormNeXt_10k, PRFormNeXt_2k, PRFormNeXt_400nt, PRFormNeXt_80nt,
+)
 from metrics import compute_all_metrics, to_serializable
 from augment import Augmentor
 
@@ -67,6 +70,14 @@ def parse_args():
     )
     parser.add_argument(
         "--flank", type=int, default=5000, help="Flank size for training data"
+    )
+    parser.add_argument(
+        "--arch",
+        type=str,
+        default="spliceai",
+        choices=["spliceai", "convnext"],
+        help="Model architecture. 'spliceai' (default) = original PRForm_*; "
+             "'convnext' = PRFormNeXt_* drop-in v2 (depthwise + LayerNorm + GELU).",
     )
     parser.add_argument(
         "--use_class_weights",
@@ -163,21 +174,32 @@ def get_dataloader(args):
 
 
 def get_model(args, in_channels):
-    """Create model based on the specified flank size.
+    """Create model based on the specified architecture and flank size.
 
     Parameters
     ----------
     args : argparse.Namespace
-        Parsed command line arguments.
+        Parsed command line arguments. Uses `args.arch` and `args.flank`.
     in_channels : int
         Number of input channels (read from dataset, not hardcoded).
     """
-    model_map = {
-        5000: PRForm_10k,
-        1000: PRForm_2k,
-        200: PRForm_400nt,
-        40: PRForm_80nt,
+    arch_map = {
+        "spliceai": {
+            5000: PRForm_10k,
+            1000: PRForm_2k,
+            200: PRForm_400nt,
+            40: PRForm_80nt,
+        },
+        "convnext": {
+            5000: PRFormNeXt_10k,
+            1000: PRFormNeXt_2k,
+            200: PRFormNeXt_400nt,
+            40: PRFormNeXt_80nt,
+        },
     }
+    if args.arch not in arch_map:
+        raise ValueError(f"Invalid arch {args.arch}. Choose from {list(arch_map.keys())}")
+    model_map = arch_map[args.arch]
     if args.flank not in model_map:
         raise ValueError(f"Invalid flank size {args.flank}. Choose from {list(model_map.keys())}")
     return model_map[args.flank](
