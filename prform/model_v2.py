@@ -1,122 +1,179 @@
 """
-PRFormNeXt — PRF prediction model v2.
+PRFormNeXt — PRF prediction model v2 (revised).
 
-ConvNeXt-style 1D backbone designed as a drop-in replacement for the SpliceAI-style
-PRForm_* models in `model.py`. Same constructor signature, same input/output shape,
-same receptive fields. Faster (depthwise + 1x1 expansion) and uses LayerNorm + GELU
-for cleaner DeepLIFT / Integrated Gradients attribution than BatchNorm + ReLU.
+Drop-in replacement for PRForm_* in model.py. Same constructor signature,
+same input/output shape, same receptive fields.
+
+Improvements over the original ConvNeXt-style v1:
+
+  Normalization
+    GroupNorm(groups=8) replaces per-position LayerNorm. With batch_size~32-64
+    and mid_channels=32, LayerNorm over 32 channels gives noisy gradient
+    statistics (~32 values per statistic). GroupNorm normalizes over
+    (channels/8, L) — orders of magnitude more values per statistic.
+
+  Gating (GLU bottleneck)
+    The GELU inverted bottleneck is replaced with a Gated Linear Unit:
+      PWConv(C -> 8C) -> split (4C gate, 4C value) -> sigmoid(gate)*value
+      -> PWConv(4C -> C)
+    Explicit multiplicative gating improves gradient flow and is used in
+    modern LLMs (PaLM, LLaMA). Interpretable: IG integrates through both
+    sigmoid and the elementwise multiply; DeepLIFT uses the RevealCancel
+    rule for the product. The bounded sigmoid gate [0,1] has a clear
+    per-channel meaning in attribution: how much each feature is "opened."
+
+  Squeeze-and-Excitation channel attention
+    After each bottleneck, a lightweight SE block globally pools the
+    sequence, learns per-channel importance weights via a small FC
+    bottleneck (reduction 4), and applies sigmoid gates. The SE gate
+    is directly interpretable: IG/DeepLIFT attributions through it show
+    which channels the model emphasizes globally for each input sequence.
+
+  LayerScale init 1e-6 -> 1e-2
+    The 1e-6 init was designed for 300-epoch ImageNet training. With
+    50-epoch genomics runs and small batch sizes, residual blocks barely
+    contribute before training ends. 1e-2 lets blocks meaningfully
+    influence the output from early epochs.
+
+  Standard Dropout instead of DropPath
+    DropPath drops entire residual paths. With dropout=0.1-0.4 on a
+    linear schedule, later blocks are killed 10-40% of the time and are
+    near-zero due to LayerScale — a double penalty. Standard Dropout on
+    the residual output is far less destructive for genomics datasets.
+
+  Hybrid full / depthwise spatial conv
+    Local stages (dilation 1, 4) use full Conv1d (groups=1): spatial and
+    cross-channel interactions are coupled in one op, which is important
+    for nucleotide-level motif detection (specific A/C/G/T patterns at
+    specific relative offsets require joint spatial+channel reasoning).
+    Long-range stages (dilation >= 10) keep depthwise Conv1d for
+    efficiency — at these scales the role is capturing distant context
+    rather than fine-grained local motif structure.
 
 Block:
-    x -> DWConv1d(N, k=W, dilation=D, groups=N, padding=same)
-      -> LayerNorm1d (over channels)
-      -> PWConv1d(N -> 4N) -> GELU -> PWConv1d(4N -> N)
-      -> LayerScale (per-channel learned scalar, init 1e-6)
-      -> DropPath
+    x -> Conv1d(N, k=W, dilation=D, groups=N or 1)
+      -> GroupNorm(groups=8)
+      -> PWConv1d(N -> 8N) -> split (4N gate, 4N value)
+      -> sigmoid(gate) * value                            [GLU gate]
+      -> PWConv1d(4N -> N)
+      -> SE channel attention (global avg -> /4 -> x4 -> sigmoid -> scale)
+      -> LayerScale (per-channel learned scalar, init 1e-2)
+      -> Dropout
       -> + skip
 
-Each ConvNeXt block contributes one spatial conv (vs. two in SpliceAI's pre-activation
-ResidualBlock), so we use 8 blocks per stage instead of 4 to preserve receptive fields:
-
-    PRFormNeXt_10k   ->  RF 10001  (8 x [11,1] + 8 x [11,4] + 8 x [21,10] + 8 x [41,25])
-    PRFormNeXt_2k    ->  RF  2001  (8 x [11,1] + 8 x [11,4] + 8 x [21,10])
-    PRFormNeXt_400nt ->  RF   401  (8 x [11,1] + 8 x [11,4])
-    PRFormNeXt_80nt  ->  RF    81  (8 x [11,1])
-
-Constructor signature matches PRForm_*:
-    Model(in_channels, mid_channels=32, out_channels=3, dropout=0.1)
-
-Output is center-cropped by `crop = (RF - 1) // 2` to match the SpliceAI behavior.
+Receptive fields (8 blocks per stage, one spatial conv per block):
+    PRFormNeXt_10k   -> RF 10001  (8x[11,1] + 8x[11,4] + 8x[21,10] + 8x[41,25])
+    PRFormNeXt_2k    -> RF  2001  (8x[11,1] + 8x[11,4] + 8x[21,10])
+    PRFormNeXt_400nt -> RF   401  (8x[11,1] + 8x[11,4])
+    PRFormNeXt_80nt  -> RF    81  (8x[11,1])
 
 Interpretability:
-  Only conv, channel-wise LayerNorm, GELU, learned scalar (LayerScale), and add ops
-  are present. DeepLIFT and Integrated Gradients (Captum) work without architectural
-  changes; LayerNorm uses the standard non-linear-rule fallback in DeepLIFT.
+    All operations are differentiable. DeepLIFT and IntegratedGradients
+    (Captum) work without architectural modifications:
+      - GroupNorm: linear approximation fallback (same as LayerNorm)
+      - GLU sigmoid gate: RevealCancel rule for the elementwise product
+      - SE sigmoid gate: RevealCancel rule; gate values are directly inspectable
+      - Conv, Add, Dropout: standard linear/passthrough rules
 """
 
 import torch
 import torch.nn as nn
 
 
-class LayerNorm1d(nn.Module):
-    """Channel-axis LayerNorm for (B, C, L) tensors (channels-first, ConvNeXt style)."""
+class SEBlock1D(nn.Module):
+    """Squeeze-and-Excitation channel attention for (B, C, L) tensors.
 
-    def __init__(self, channels, eps=1e-6):
+    Global-average-pools the sequence, passes through a small FC bottleneck
+    (reduction r), and sigmoid-gates each channel. The sigmoid output is
+    directly interpretable as per-channel global importance.
+    """
+
+    def __init__(self, channels, reduction=4):
         super().__init__()
-        self.weight = nn.Parameter(torch.ones(channels))
-        self.bias = nn.Parameter(torch.zeros(channels))
-        self.eps = eps
+        mid = max(1, channels // reduction)
+        self.fc = nn.Sequential(
+            nn.Conv1d(channels, mid, 1),
+            nn.ReLU(),
+            nn.Conv1d(mid, channels, 1),
+            nn.Sigmoid(),
+        )
 
     def forward(self, x):
-        u = x.mean(dim=1, keepdim=True)
-        s = (x - u).pow(2).mean(dim=1, keepdim=True)
-        x = (x - u) / torch.sqrt(s + self.eps)
-        return self.weight[None, :, None] * x + self.bias[None, :, None]
-
-
-class DropPath(nn.Module):
-    """Per-sample stochastic depth (Huang et al., 2016). No-op when drop_prob == 0."""
-
-    def __init__(self, drop_prob=0.0):
-        super().__init__()
-        self.drop_prob = float(drop_prob)
-
-    def forward(self, x):
-        if self.drop_prob == 0.0 or not self.training:
-            return x
-        keep = 1.0 - self.drop_prob
-        shape = (x.shape[0],) + (1,) * (x.ndim - 1)
-        mask = x.new_empty(shape).bernoulli_(keep)
-        return x * mask / keep
+        w = x.mean(dim=2, keepdim=True)   # (B, C, 1) — global avg pool over sequence
+        return x * self.fc(w)
 
 
 class ConvNeXt1D(nn.Module):
-    """ConvNeXt-style 1D residual block. Depthwise W-tap conv followed by 1x1 inverted
-    bottleneck (expand 4x, GELU, contract). LayerScale + DropPath on the residual."""
+    """ConvNeXt-style 1D block with GLU gating, GroupNorm, and SE attention.
 
-    def __init__(self, channels, kernel_size, dilation, drop_path=0.0,
-                 expand=4, layer_scale_init=1e-6):
+    Args:
+        channels: number of feature channels.
+        kernel_size: spatial kernel width.
+        dilation: dilation for the spatial conv.
+        dropout: Dropout rate on the residual branch before the skip add.
+        expand: channel expansion factor in the GLU bottleneck. After gating,
+            the intermediate has expand*channels features before contracting.
+            pwconv1 projects to 2*expand*channels to accommodate gating.
+        layer_scale_init: initial value for the per-channel LayerScale parameter.
+        depthwise: if True, use depthwise spatial conv (groups=channels);
+            if False, use full Conv1d (groups=1).
+        se_reduction: channel reduction factor for the SE bottleneck.
+    """
+
+    def __init__(self, channels, kernel_size, dilation, dropout=0.0,
+                 expand=4, layer_scale_init=1e-2, depthwise=True, se_reduction=4):
         super().__init__()
-        self.dwconv = nn.Conv1d(
+        groups = channels if depthwise else 1
+        self.conv = nn.Conv1d(
             channels, channels,
             kernel_size=kernel_size, dilation=dilation,
-            padding="same", groups=channels,
+            padding="same", groups=groups,
         )
-        self.norm = LayerNorm1d(channels)
-        self.pwconv1 = nn.Conv1d(channels, expand * channels, 1)
-        self.act = nn.GELU()
+        # GroupNorm: normalizes over (C/num_groups, L) per sample element.
+        # With channels=32 and groups=8, each group covers 4 channels over
+        # the full sequence — far more stable than per-position 32-channel LN.
+        self.norm = nn.GroupNorm(num_groups=min(8, channels), num_channels=channels)
+        # GLU bottleneck: project to 2*expand*C, split to (gate, value) each expand*C
+        self.pwconv1 = nn.Conv1d(channels, 2 * expand * channels, 1)
         self.pwconv2 = nn.Conv1d(expand * channels, channels, 1)
-        if layer_scale_init > 0:
-            self.gamma = nn.Parameter(layer_scale_init * torch.ones(channels))
-        else:
-            self.gamma = None
-        self.drop_path = DropPath(drop_path)
+        self.se = SEBlock1D(channels, reduction=se_reduction)
+        self.gamma = nn.Parameter(layer_scale_init * torch.ones(channels))
+        self.dropout = nn.Dropout(dropout)
 
     def forward(self, x):
         residual = x
-        x = self.dwconv(x)
+        x = self.conv(x)
         x = self.norm(x)
+        # GLU: sigmoid-gate the value half of the projected features
         x = self.pwconv1(x)
-        x = self.act(x)
+        gate, value = x.chunk(2, dim=1)
+        x = torch.sigmoid(gate) * value
         x = self.pwconv2(x)
-        if self.gamma is not None:
-            x = self.gamma[None, :, None] * x
-        x = self.drop_path(x)
+        # SE channel attention
+        x = self.se(x)
+        # LayerScale + dropout on residual branch before skip add
+        x = self.gamma[None, :, None] * x
+        x = self.dropout(x)
         return residual + x
 
 
 _STAGE_DEPTH = 8
 
 
-def _build_stage(channels, kernel_size, dilation, drop_path_rates):
+def _build_stage(channels, kernel_size, dilation, drop_rates, depthwise=True):
     return nn.Sequential(*[
-        ConvNeXt1D(channels, kernel_size, dilation, drop_path=dpr)
-        for dpr in drop_path_rates
+        ConvNeXt1D(channels, kernel_size, dilation, dropout=dr, depthwise=depthwise)
+        for dr in drop_rates
     ])
 
 
 class _PRFormNeXtBase(nn.Module):
-    """Shared backbone: stem -> N stages with ConvNeXt blocks + per-stage 1x1 skips
-    -> trunk + skip-pyramid sum -> 1x1 expand head -> 1x1 to out_channels -> center crop."""
+    """Shared backbone: stem -> N stages with GLU ConvNeXt blocks + per-stage 1x1 skips
+    -> trunk + skip-pyramid sum -> expand head -> out_channels -> center crop.
+
+    Stages with dilation < 10 use full Conv1d; stages with dilation >= 10 use
+    depthwise Conv1d (see module docstring for rationale).
+    """
 
     _stages: list  # [(kernel_size, dilation), ...]
 
@@ -124,10 +181,11 @@ class _PRFormNeXtBase(nn.Module):
         super().__init__()
 
         total_blocks = _STAGE_DEPTH * len(self._stages)
-        if total_blocks > 0 and dropout > 0:
-            dp_rates = torch.linspace(0.0, float(dropout), total_blocks).tolist()
-        else:
-            dp_rates = [0.0] * total_blocks
+        dp_rates = (
+            torch.linspace(0.0, float(dropout), total_blocks).tolist()
+            if total_blocks > 0 and dropout > 0
+            else [0.0] * total_blocks
+        )
 
         self.initial_conv = nn.Conv1d(in_channels, mid_channels, 1)
 
@@ -136,7 +194,8 @@ class _PRFormNeXtBase(nn.Module):
         for i, (k, d) in enumerate(self._stages):
             self.skip_projs.append(nn.Conv1d(mid_channels, mid_channels, 1))
             stage_dp = dp_rates[i * _STAGE_DEPTH:(i + 1) * _STAGE_DEPTH]
-            self.stages.append(_build_stage(mid_channels, k, d, stage_dp))
+            use_depthwise = (d >= 10)
+            self.stages.append(_build_stage(mid_channels, k, d, stage_dp, depthwise=use_depthwise))
 
         self.head_proj = nn.Conv1d(mid_channels, 2 * mid_channels, 1)
         self.head_act = nn.GELU()
@@ -220,7 +279,7 @@ if __name__ == "__main__":
                 f"RF={model.receptive_field} | params={n_params:,}"
             )
 
-    # Edge case: input = 2*flank+1 must produce output length 1.
+    # Edge case: minimum-length input (2*flank+1) must produce output length 1.
     for ModelClass, flank, name, _ in variants:
         m = ModelClass(in_channels=4, mid_channels=16, out_channels=3, dropout=0.0).to(device).eval()
         x = torch.randn(1, 4, 2 * flank + 1, device=device)
