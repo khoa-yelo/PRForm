@@ -50,3 +50,8 @@ slurm-*
 *.egg-info/
 build/
 dist/
+
+# Misc
+taxdump.tar.gz
+prform/server/
+research/server/
