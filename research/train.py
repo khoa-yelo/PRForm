@@ -466,7 +466,7 @@ def train(args, logger):
         logger.info("Not using class weights for loss function")
 
     criterion = torch.nn.CrossEntropyLoss(weight=class_weight, reduction="none")
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=1e-10)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=1e-4)
 
     # Build LR scheduler: optional linear warm-up then cosine annealing
     if args.warmup_epochs > 0:
