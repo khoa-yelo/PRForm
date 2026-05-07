@@ -32,3 +32,21 @@ bin/
 lib/
 share/
 pyvenv.cfg
+
+# Data dirs
+data/
+recode/
+training_data/
+prform/tes_data_train/
+prform/tes_data_train_80/
+prform/output_80/
+prform/logs/
+
+# SLURM outputs
+*.out
+slurm-*
+
+# Build artifacts
+*.egg-info/
+build/
+dist/
