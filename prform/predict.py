@@ -80,11 +80,14 @@ import torch
 import h5py
 import pandas as pd
 from Bio.Seq import Seq
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, Subset
 from tqdm import tqdm
 
 from dataloader import PRFDataset, METADATA_STR_KEYS
 from model import PRForm_10k, PRForm_2k, PRForm_400nt, PRForm_80nt
+from model_v2 import (
+    PRFormNeXt_10k, PRFormNeXt_2k, PRFormNeXt_400nt, PRFormNeXt_80nt,
+)
 from metrics import (
     compute_all_metrics,
     to_serializable,
@@ -114,6 +117,11 @@ def parse_args():
     )
 
     parser.add_argument(
+        "--arch", type=str, default="spliceai", choices=["spliceai", "convnext"],
+        help="Model architecture (must match the trained model). "
+             "'spliceai' = PRForm_*; 'convnext' = PRFormNeXt_*.",
+    )
+    parser.add_argument(
         "--flank", type=int, default=5000,
         help="Flank size used during training (determines model architecture)",
     )
@@ -140,6 +148,14 @@ def parse_args():
     parser.add_argument(
         "--fraction", type=float, default=1.0,
         help="Fraction of dataset to predict on (only used with --data)",
+    )
+    parser.add_argument(
+        "--start_idx", type=int, default=0,
+        help="Start block index (inclusive) for shard slicing. Default 0.",
+    )
+    parser.add_argument(
+        "--end_idx", type=int, default=-1,
+        help="End block index (exclusive) for shard slicing. -1 = end of dataset.",
     )
     parser.add_argument(
         "--neg_ratio", type=int, default=10,
@@ -402,20 +418,33 @@ class _InMemoryDataset(Dataset):
         return torch.from_numpy(x), torch.from_numpy(y), meta
 
 
-_MODEL_MAP = {
-    5000: PRForm_10k,
-    1000: PRForm_2k,
-    200: PRForm_400nt,
-    40: PRForm_80nt,
+_ARCH_MAP = {
+    "spliceai": {
+        5000: PRForm_10k,
+        1000: PRForm_2k,
+        200: PRForm_400nt,
+        40: PRForm_80nt,
+    },
+    "convnext": {
+        5000: PRFormNeXt_10k,
+        1000: PRFormNeXt_2k,
+        200: PRFormNeXt_400nt,
+        40: PRFormNeXt_80nt,
+    },
 }
 
 
-def _load_model(checkpoint, flank, in_channels, mid_channels, dropout, device):
-    if flank not in _MODEL_MAP:
+def _load_model(checkpoint, arch, flank, in_channels, mid_channels, dropout, device):
+    if arch not in _ARCH_MAP:
         raise ValueError(
-            f"Invalid flank {flank}. Choose from {list(_MODEL_MAP.keys())}"
+            f"Invalid arch {arch}. Choose from {list(_ARCH_MAP.keys())}"
         )
-    model = _MODEL_MAP[flank](
+    model_map = _ARCH_MAP[arch]
+    if flank not in model_map:
+        raise ValueError(
+            f"Invalid flank {flank}. Choose from {list(model_map.keys())}"
+        )
+    model = model_map[flank](
         in_channels=in_channels, mid_channels=mid_channels,
         out_channels=3, dropout=dropout,
     )
@@ -947,6 +976,21 @@ def predict(args, logger):
         dataset = PRFDataset(args.data, fraction=args.fraction, flank=args.flank)
         logger.info("Dataset: %d blocks from %s", len(dataset), args.data)
 
+    if args.start_idx > 0 or args.end_idx > 0:
+        end = args.end_idx if args.end_idx > 0 else len(dataset)
+        if args.start_idx >= end:
+            logger.error(
+                "start_idx (%d) >= end_idx (%d) — empty shard, aborting.",
+                args.start_idx, end,
+            )
+            sys.exit(1)
+        in_channels = dataset.in_channels
+        dataset = Subset(dataset, list(range(args.start_idx, end)))
+        dataset.in_channels = in_channels
+        logger.info(
+            "Sharded to [%d, %d) — %d blocks", args.start_idx, end, len(dataset),
+        )
+
     loader = DataLoader(
         dataset, batch_size=args.batch_size, shuffle=False, num_workers=1,
     )
@@ -955,7 +999,7 @@ def predict(args, logger):
     logger.info("Device: %s", device)
 
     model = _load_model(
-        args.checkpoint, args.flank,
+        args.checkpoint, args.arch, args.flank,
         in_channels=dataset.in_channels,
         mid_channels=args.mid_channels,
         dropout=args.dropout, device=device,
