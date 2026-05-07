@@ -28,19 +28,19 @@ __pycache__/
 .venv
 env/
 venv/
-bin/
-lib/
-share/
+/bin/
+/lib/
+/share/
 pyvenv.cfg
 
 # Data dirs
 data/
 recode/
 training_data/
-prform/tes_data_train/
-prform/tes_data_train_80/
-prform/output_80/
-prform/logs/
+research/tes_data_train/
+research/tes_data_train_80/
+research/output_80/
+research/logs/
 
 # SLURM outputs
 *.out
@@ -53,5 +53,4 @@ dist/
 
 # Misc
 taxdump.tar.gz
-prform/server/
 research/server/
