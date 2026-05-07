@@ -1,0 +1,57 @@
+{% set name = "prform" %}
+{% set version = "0.1.0" %}
+
+package:
+  name: {{ name|lower }}
+  version: {{ version }}
+
+source:
+  # Bioconda recipes pull from a tagged PyPI release.
+  url: https://pypi.io/packages/source/{{ name[0] }}/{{ name }}/{{ name }}-{{ version }}.tar.gz
+  # Replace with the sha256 of the uploaded sdist after `python -m build`.
+  sha256: REPLACE_WITH_SDIST_SHA256
+
+build:
+  number: 0
+  noarch: python
+  script: {{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
+  entry_points:
+    - prform = prform.cli:main
+
+requirements:
+  host:
+    - python >=3.9
+    - pip
+    - setuptools >=61
+  run:
+    - python >=3.9
+    - pytorch >=2.0
+    - numpy >=1.22
+    - scipy >=1.9
+    - scikit-learn >=1.1
+    - joblib >=1.2
+    - h5py >=3.7
+
+test:
+  imports:
+    - prform
+  commands:
+    - prform --version
+    - prform --help
+
+about:
+  home: https://github.com/khoang99/prform
+  license: MIT
+  license_family: MIT
+  license_file: LICENSE
+  summary: Predict programmed ribosomal frameshift (PRF) sites in RNA sequences.
+  description: |
+    prform scores every nucleotide of an RNA sequence for the probability
+    of a -1 or +1 ribosomal frameshift. The trained SpliceAI-style model
+    and a calibrated probability mapping are bundled with the package.
+  doc_url: https://github.com/khoang99/prform
+  dev_url: https://github.com/khoang99/prform
+
+extra:
+  recipe-maintainers:
+    - khoang99
