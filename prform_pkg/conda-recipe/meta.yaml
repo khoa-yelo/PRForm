@@ -1,5 +1,5 @@
 {% set name = "prform" %}
-{% set version = "0.1.0" %}
+{% set version = "0.1.4" %}
 
 package:
   name: {{ name|lower }}
@@ -8,8 +8,7 @@ package:
 source:
   # Bioconda recipes pull from a tagged PyPI release.
   url: https://pypi.io/packages/source/{{ name[0] }}/{{ name }}/{{ name }}-{{ version }}.tar.gz
-  # Replace with the sha256 of the uploaded sdist after `python -m build`.
-  sha256: REPLACE_WITH_SDIST_SHA256
+  sha256: a322839ebde16aa6700d713a433f2979f7f340c0b83e6df95b2ed1da2176dded
 
 build:
   number: 0
@@ -40,18 +39,19 @@ test:
     - prform --help
 
 about:
-  home: https://github.com/khoang99/prform
+  home: https://github.com/khoa-yelo/PRForm
   license: MIT
   license_family: MIT
   license_file: LICENSE
   summary: Predict programmed ribosomal frameshift (PRF) sites in RNA sequences.
   description: |
     prform scores every nucleotide of an RNA sequence for the probability
-    of a -1 or +1 ribosomal frameshift. The trained SpliceAI-style model
-    and a calibrated probability mapping are bundled with the package.
-  doc_url: https://github.com/khoang99/prform
-  dev_url: https://github.com/khoang99/prform
+    of a -1 or +1 ribosomal frameshift. A 1D residual network with a 10 kb
+    receptive field, plus a calibrated probability mapping, are bundled
+    with the package.
+  doc_url: https://github.com/khoa-yelo/PRForm
+  dev_url: https://github.com/khoa-yelo/PRForm
 
 extra:
   recipe-maintainers:
-    - khoang99
+    - khoa-yelo

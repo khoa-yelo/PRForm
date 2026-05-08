@@ -1,4 +1,4 @@
-"""CLI: `prform input.fasta -o output.csv [--profiles profiles.h5]`."""
+"""CLI: `prform input.fasta --outdir results/`."""
 
 import argparse
 import csv
@@ -11,6 +11,9 @@ import numpy as np
 from prform import __version__
 from prform.predictor import PRFormPredictor
 
+CSV_FILENAME = "predictions.csv"
+H5_FILENAME = "predictions.h5"
+
 
 def _parse_args(argv=None):
     p = argparse.ArgumentParser(
@@ -19,10 +22,8 @@ def _parse_args(argv=None):
     )
     p.add_argument("fasta", type=str,
                    help="Input FASTA file (forward strand, ACGT/U; ambiguous bases allowed).")
-    p.add_argument("-o", "--output", type=str, required=True,
-                   help="Output CSV path (one row per FASTA record).")
-    p.add_argument("--profiles", type=str, default=None,
-                   help="Optional output path for an HDF5 file with full per-nucleotide tracks.")
+    p.add_argument("--outdir", type=str, required=True,
+                   help=f"Output directory; writes {CSV_FILENAME} and {H5_FILENAME}.")
     p.add_argument("--top-k", type=int, default=3,
                    help="Number of top peaks per record to report. Default: 3.")
     p.add_argument("--checkpoint", type=str, default=None,
@@ -50,9 +51,7 @@ def _setup_logging(quiet):
 def _write_csv(records, path, top_k):
     if not records:
         raise SystemExit("No records to write — input FASTA produced no usable sequences.")
-    fields = [
-        "accession_id", "length", "sequence_prob", "raw_max_prf_prob",
-    ]
+    fields = ["accession_id", "length", "sequence_prob"]
     for k in range(1, top_k + 1):
         fields += [
             f"top{k}_pos", f"top{k}_prob", f"top{k}_type",
@@ -66,7 +65,6 @@ def _write_csv(records, path, top_k):
                 "accession_id": r["accession_id"],
                 "length": r["length"],
                 "sequence_prob": r["sequence_prob"],
-                "raw_max_prf_prob": r["raw_max_prf_prob"],
             }
             for k in range(1, top_k + 1):
                 t = r["top"][k - 1]
@@ -80,27 +78,20 @@ def _write_csv(records, path, top_k):
 
 def _write_profiles_h5(records, path, top_k):
     import h5py
-    R = len(records)
     lengths = np.asarray([r["length"] for r in records], dtype=np.int64)
-    offsets = np.concatenate([[0], np.cumsum(lengths)]).astype(np.int64)
-    total_L = int(offsets[-1])
+    acc_ids = [r["accession_id"] for r in records]
+    if len(set(acc_ids)) != len(acc_ids):
+        raise SystemExit("Duplicate FASTA record IDs are not supported in HDF5 output.")
 
     with h5py.File(path, "w") as f:
         rg = f.create_group("records")
         vlen = h5py.special_dtype(vlen=str)
-        rg.create_dataset(
-            "accession_id",
-            data=np.array([r["accession_id"] for r in records], dtype=object),
-            dtype=vlen,
-        )
+        rg.create_dataset("accession_id",
+                          data=np.array(acc_ids, dtype=object), dtype=vlen)
         rg.create_dataset("length", data=lengths)
         rg.create_dataset(
             "sequence_prob",
             data=np.asarray([r["sequence_prob"] for r in records], dtype=np.float32),
-        )
-        rg.create_dataset(
-            "raw_max_prf_prob",
-            data=np.asarray([r["raw_max_prf_prob"] for r in records], dtype=np.float32),
         )
         for k in range(1, top_k + 1):
             for key, dtype in [
@@ -114,18 +105,15 @@ def _write_profiles_h5(records, path, top_k):
                     ),
                 )
 
-        pg = f.create_group("profiles")
-        pg.create_dataset("flat_offset", data=offsets)
-        raw_3 = pg.create_dataset("raw_probs_3", shape=(3, total_L), dtype=np.float32)
-        cal_3 = pg.create_dataset("cal_probs_3", shape=(3, total_L), dtype=np.float32)
-        fm1   = pg.create_dataset("flank_minus1", shape=(total_L,), dtype=np.float32)
-        fp1   = pg.create_dataset("flank_plus1",  shape=(total_L,), dtype=np.float32)
-        for i, r in enumerate(records):
-            s, e = int(offsets[i]), int(offsets[i + 1])
-            raw_3[:, s:e] = r["raw_probs_3"]
-            cal_3[:, s:e] = r["cal_probs_3"]
-            fm1[s:e]      = r["flank_minus1"]
-            fp1[s:e]      = r["flank_plus1"]
+        pg = f.create_group("per_nucleotide")
+        for r in records:
+            cal = r["cal_probs_3"]
+            g = pg.create_group(r["accession_id"])
+            g.create_dataset("no_PRF_prob",     data=cal[0].astype(np.float32))
+            g.create_dataset("minus1_PRF_prob", data=cal[1].astype(np.float32))
+            g.create_dataset("plus1_PRF_prob",  data=cal[2].astype(np.float32))
+            g.create_dataset("flank_minus1",    data=r["flank_minus1"].astype(np.float32))
+            g.create_dataset("flank_plus1",     data=r["flank_plus1"].astype(np.float32))
 
 
 def main(argv=None):
@@ -146,14 +134,13 @@ def main(argv=None):
     records = predictor.predict_fasta(args.fasta, top_k=args.top_k)
     log.info("Predicted on %d records", len(records))
 
-    os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
-    _write_csv(records, args.output, args.top_k)
-    log.info("Wrote summary CSV: %s", args.output)
-
-    if args.profiles:
-        os.makedirs(os.path.dirname(args.profiles) or ".", exist_ok=True)
-        _write_profiles_h5(records, args.profiles, args.top_k)
-        log.info("Wrote profiles HDF5: %s", args.profiles)
+    os.makedirs(args.outdir, exist_ok=True)
+    csv_path = os.path.join(args.outdir, CSV_FILENAME)
+    h5_path = os.path.join(args.outdir, H5_FILENAME)
+    _write_csv(records, csv_path, args.top_k)
+    log.info("Wrote summary CSV: %s", csv_path)
+    _write_profiles_h5(records, h5_path, args.top_k)
+    log.info("Wrote per-nucleotide HDF5: %s", h5_path)
 
 
 if __name__ == "__main__":

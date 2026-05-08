@@ -1,5 +1,5 @@
 """
-FASTA parsing + SpliceAI-style block construction.
+FASTA parsing + block construction for the bundled model.
 
 Mirrors the blocking logic in the training repo so the bundled model sees
 the same input layout it was trained on: each block is a (block_len + 2*flank,

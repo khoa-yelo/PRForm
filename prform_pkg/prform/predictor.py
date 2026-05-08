@@ -157,12 +157,10 @@ class PRFormPredictor:
             records.append({
                 "accession_id": rec_id,
                 "length": int(raw.shape[1]),
-                "raw_probs_3": raw,
                 "cal_probs_3": cal,
                 "flank_minus1": fm1,
                 "flank_plus1": fp1,
                 "sequence_prob": float(seq_prob),
-                "raw_max_prf_prob": raw_max,
                 "top": top,
             })
         return records

@@ -28,7 +28,6 @@ def test_predict_fasta_smoke():
         assert len(records) == 2
         for r in records:
             assert r["length"] == 400
-            assert r["raw_probs_3"].shape == (3, 400)
             assert r["cal_probs_3"].shape == (3, 400)
             assert r["flank_minus1"].shape == (400,)
             assert r["flank_plus1"].shape == (400,)

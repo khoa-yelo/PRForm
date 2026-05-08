@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prform"
-version = "0.1.0"
+version = "0.1.4"
 description = "Predict programmed ribosomal frameshift (PRF) sites in RNA sequences."
 readme = "README.md"
 license = { text = "MIT" }
@@ -46,4 +46,4 @@ include-package-data = true
 include = ["prform*"]
 
 [tool.setuptools.package-data]
-prform = ["_data/*"]
+prform = ["_data/*", "_data/examples/**/*"]

@@ -1,5 +1,5 @@
 """
-PRForm_10k — SpliceAI-style 1D residual network with a 10 kb receptive field.
+PRForm_10k — 1D residual network with a 10 kb receptive field.
 
 Vendored from the training repo (model.py); this is the only architecture
 required by the bundled checkpoint. Output is 3-class logits per nucleotide
