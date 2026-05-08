@@ -128,8 +128,18 @@ for r in records:
 
 ## Hardware
 
-CPU works for short sequences. GPU is recommended for inputs >1 Mb total;
-`prform` uses CUDA automatically when available.
+`prform` uses CUDA automatically when available, otherwise falls back to CPU.
+Runtime scales approximately linearly with total nucleotides scored.
+
+Benchmark (`prform predict`, batch size 36, prform 0.1.5, torch 2.5.1):
+
+| Input | Total bp | CPU (8-thread Xeon) | GPU (1× H100 80GB) | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 viral genomes (mean 56.8 kb) | 56.8 Mb | 7 min 50 s | 28 s | ~16.5× |
+| 5,000 viral genomes (mean 43.4 kb) | 216.8 Mb | 31 min 53 s | 1 min 42 s | ~18.7× |
+
+Sustained throughput is ~0.12 Mb/s on the CPU node and ~2.1 Mb/s on an H100.
+Peak resident memory was 9.1 GB (CPU) / 9.5 GB (GPU) on the 5k-record run.
 
 ## License
 
