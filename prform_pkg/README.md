@@ -1,15 +1,13 @@
-# prform
+# PRForm
 
-Predict programmed ribosomal frameshift (PRF) sites in RNA sequences.
+Predict programmed ribosomal frameshift (PRF) sites in Viral genomes.
 
-`prform` is a deep-learning tool that scores every nucleotide in an RNA
+`prform` is a deep-learning tool that scores every nucleotide in viral genome
 sequence for the probability that a -1 or +1 frameshift event occurs there.
 Predictions come from a 1D residual network with a 10 kb receptive
-field, calibrated against a held-out evaluation set so the output
-probabilities are directly interpretable.
+field.
 
-The trained model checkpoint and calibrator are bundled with the package —
-no separate download is required.
+The model was trained on NCBI ~50,000 deduplicated viral genomes (as of Feb 2026). Trained model checkpoint and calibrator are bundled with the package and ready to run.
 
 ## Install
 
@@ -36,8 +34,11 @@ pip install -e .[dev]
 ## Usage
 
 ```bash
-prform input.fasta --outdir results/
+prform predict input.fasta --outdir results/
 ```
+
+(equivalent: `python -m prform predict ...` — useful when `~/.local/bin`
+isn't on your `PATH`.)
 
 Writes two files into `results/`:
 
@@ -82,33 +83,53 @@ with h5py.File("results/predictions.h5") as f:
 
 ## Test the install
 
-`prform` ships with small FASTA fixtures (positives with known PRF sites,
-negatives without) so you can verify the install end-to-end without any
-external data:
+`prform` ships with small FASTA fixtures (one folder per labeled
+frameshift class) so you can verify the install end-to-end without any
+external data. Copy them into your working directory:
 
 ```bash
-EX=$(python -c "from prform import examples_dir; print(examples_dir())")
+prform download-examples ./prform_examples
+```
 
-# positive: should report a peak near the labeled site
-prform "$EX/positive/influenza_pax.fasta" --outdir /tmp/prform_pos
+Layout after download:
 
-# negative: should report a low sequence_prob
-prform "$EX/negative/nanovirus.fasta" --outdir /tmp/prform_neg
+```
+prform_examples/
+    plus1_PRF/    influenza_pax.fasta
+    minus1_PRF/   coronavirus_khosta2.fasta, phage_tyson.fasta
+    no_PRF/       monkeypox, ledantevirus, nanovirus, ourmiavirus, orbivirus
+```
 
-cat /tmp/prform_pos/predictions.csv
-cat /tmp/prform_neg/predictions.csv
+Run `predict` on each class:
+
+```bash
+# +1 PRF: peak should land near the labeled site
+prform predict prform_examples/plus1_PRF/influenza_pax.fasta \
+    --outdir prform_test/plus1
+
+# -1 PRF: peak should land near the labeled site
+prform predict prform_examples/minus1_PRF/coronavirus_khosta2.fasta \
+    --outdir prform_test/minus1
+
+# no PRF: sequence_prob should stay low
+prform predict prform_examples/no_PRF/nanovirus.fasta \
+    --outdir prform_test/no_prf
+
+cat prform_test/plus1/predictions.csv
+cat prform_test/minus1/predictions.csv
+cat prform_test/no_prf/predictions.csv
 ```
 
 Expected behavior:
 
 | fixture | labeled site | what to look for |
 | --- | --- | --- |
-| `positive/influenza_pax.fasta` | +1 PRF @ pos 582 | `top1_pos` within a few nt of 582, `top1_type == 1` |
-| `positive/coronavirus_khosta2.fasta` | -1 PRF @ pos 13248 | `top1_pos` near 13248, `top1_type == -1` |
-| `positive/phage_tyson.fasta` | -1 PRF @ pos 10279 | `top1_pos` near 10279, `top1_type == -1` |
-| `negative/*.fasta` | none | `sequence_prob` close to 0 |
+| `plus1_PRF/influenza_pax.fasta`        | +1 PRF @ pos 582   | `top1_pos` within a few nt of 582,  `top1_type == 1` |
+| `minus1_PRF/coronavirus_khosta2.fasta` | -1 PRF @ pos 13248 | `top1_pos` near 13248,              `top1_type == -1` |
+| `minus1_PRF/phage_tyson.fasta`         | -1 PRF @ pos 10279 | `top1_pos` near 10279,              `top1_type == -1` |
+| `no_PRF/*.fasta`                       | none               | `sequence_prob` close to 0 |
 
-Each positive FASTA header carries the labeled site for easy comparison.
+Each labeled-positive FASTA header carries the labeled site for easy comparison.
 
 ## Python API
 

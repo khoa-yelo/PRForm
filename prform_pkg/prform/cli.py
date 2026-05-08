@@ -1,10 +1,12 @@
-"""CLI: `prform input.fasta --outdir results/`."""
+"""CLI entry points: `prform predict ...` and `prform download-examples ...`."""
 
 import argparse
 import csv
 import logging
 import os
+import shutil
 import sys
+from importlib.resources import as_file, files
 
 import numpy as np
 
@@ -20,22 +22,35 @@ def _parse_args(argv=None):
         prog="prform",
         description="Predict programmed ribosomal frameshift (PRF) sites in RNA sequences.",
     )
-    p.add_argument("fasta", type=str,
-                   help="Input FASTA file (forward strand, ACGT/U; ambiguous bases allowed).")
-    p.add_argument("--outdir", type=str, required=True,
-                   help=f"Output directory; writes {CSV_FILENAME} and {H5_FILENAME}.")
-    p.add_argument("--top-k", type=int, default=3,
-                   help="Number of top peaks per record to report. Default: 3.")
-    p.add_argument("--checkpoint", type=str, default=None,
-                   help="Override the bundled model checkpoint (.pth).")
-    p.add_argument("--calibrator", type=str, default=None,
-                   help="Override the bundled calibrator (components dict joblib).")
-    p.add_argument("--device", type=str, default=None,
-                   help="'cuda', 'cpu', or e.g. 'cuda:1'. Auto-detect if omitted.")
-    p.add_argument("--batch-size", type=int, default=36)
-    p.add_argument("--quiet", action="store_true",
-                   help="Suppress progress logging.")
     p.add_argument("--version", action="version", version=f"prform {__version__}")
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="<command>")
+
+    pp = sub.add_parser("predict", help="Predict PRF sites in a FASTA file.")
+    pp.add_argument("fasta", type=str,
+                    help="Input FASTA file (forward strand, ACGT/U; ambiguous bases allowed).")
+    pp.add_argument("--outdir", type=str, required=True,
+                    help=f"Output directory; writes {CSV_FILENAME} and {H5_FILENAME}.")
+    pp.add_argument("--top-k", type=int, default=3,
+                    help="Number of top peaks per record to report. Default: 3.")
+    pp.add_argument("--checkpoint", type=str, default=None,
+                    help="Override the bundled model checkpoint (.pth).")
+    pp.add_argument("--calibrator", type=str, default=None,
+                    help="Override the bundled calibrator (components dict joblib).")
+    pp.add_argument("--device", type=str, default=None,
+                    help="'cuda', 'cpu', or e.g. 'cuda:1'. Auto-detect if omitted.")
+    pp.add_argument("--batch-size", type=int, default=36)
+    pp.add_argument("--quiet", action="store_true",
+                    help="Suppress progress logging.")
+
+    dp = sub.add_parser("download-examples",
+                        help="Copy the bundled example FASTAs to a directory.")
+    dp.add_argument("dest", type=str,
+                    help="Destination directory for the example FASTAs.")
+    dp.add_argument("--force", action="store_true",
+                    help="Overwrite the destination if it already exists.")
+    dp.add_argument("--quiet", action="store_true",
+                    help="Suppress progress logging.")
+
     return p.parse_args(argv)
 
 
@@ -116,10 +131,7 @@ def _write_profiles_h5(records, path, top_k):
             g.create_dataset("flank_plus1",     data=r["flank_plus1"].astype(np.float32))
 
 
-def main(argv=None):
-    args = _parse_args(argv)
-    log = _setup_logging(args.quiet)
-
+def _cmd_predict(args, log):
     log.info("prform %s", __version__)
     log.info("Loading model + calibrator ...")
     predictor = PRFormPredictor(
@@ -141,6 +153,37 @@ def main(argv=None):
     log.info("Wrote summary CSV: %s", csv_path)
     _write_profiles_h5(records, h5_path, args.top_k)
     log.info("Wrote per-nucleotide HDF5: %s", h5_path)
+
+
+def _cmd_download_examples(args, log):
+    dest = os.path.abspath(args.dest)
+    if os.path.exists(dest):
+        if not args.force:
+            raise SystemExit(
+                f"{dest} already exists; pass --force to overwrite."
+            )
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        else:
+            os.remove(dest)
+
+    src_traversable = files("prform") / "_data" / "examples"
+    with as_file(src_traversable) as src_path:
+        shutil.copytree(src_path, dest)
+
+    n = sum(len(fs) for _, _, fs in os.walk(dest))
+    log.info("Copied %d example FASTAs to %s", n, dest)
+
+
+def main(argv=None):
+    args = _parse_args(argv)
+    log = _setup_logging(getattr(args, "quiet", False))
+    if args.cmd == "predict":
+        _cmd_predict(args, log)
+    elif args.cmd == "download-examples":
+        _cmd_download_examples(args, log)
+    else:  # argparse `required=True` should prevent reaching this
+        raise SystemExit(f"Unknown command: {args.cmd}")
 
 
 if __name__ == "__main__":

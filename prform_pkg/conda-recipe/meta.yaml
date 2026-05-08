@@ -1,5 +1,5 @@
 {% set name = "prform" %}
-{% set version = "0.1.4" %}
+{% set version = "0.1.5" %}
 
 package:
   name: {{ name|lower }}
@@ -8,7 +8,7 @@ package:
 source:
   # Bioconda recipes pull from a tagged PyPI release.
   url: https://pypi.io/packages/source/{{ name[0] }}/{{ name }}/{{ name }}-{{ version }}.tar.gz
-  sha256: a322839ebde16aa6700d713a433f2979f7f340c0b83e6df95b2ed1da2176dded
+  sha256: ebfe745260858dcb7eff45a23aad1fb4b44284111e1fd1d9b6cda0a154a5841e
 
 build:
   number: 0
