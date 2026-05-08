@@ -105,7 +105,7 @@ Read a record's tracks in Python:
 ```python
 import h5py
 with h5py.File("results/predictions.h5") as f:
-    for acc in f["records/accession_id"][:]:
+    for acc in f["records/accession_id"].asstr()[:]:
         g = f[f"per_nucleotide/{acc}"]
         prf_track = g["minus1_PRF_prob"][:] + g["plus1_PRF_prob"][:]   # P(any PRF) per nt
 ```

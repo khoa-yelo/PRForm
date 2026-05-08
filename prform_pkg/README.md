@@ -74,7 +74,7 @@ Read a record's per-nucleotide tracks in Python:
 ```python
 import h5py
 with h5py.File("results/predictions.h5") as f:
-    for acc in f["records/accession_id"][:]:
+    for acc in f["records/accession_id"].asstr()[:]:
         g = f[f"per_nucleotide/{acc}"]
         minus1 = g["minus1_PRF_prob"][:]
         plus1  = g["plus1_PRF_prob"][:]
