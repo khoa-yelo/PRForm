@@ -1,22 +1,14 @@
 # PRForm
 
-Deep-learning discovery of programmed ribosomal frameshift (PRF) sites in
-viral genomes.
+Deep-learning Prediction of Programmed Ribosomal Frameshift (PRF) sites in
+Viral genomes.
 
-`prform` scores every nucleotide in an RNA / viral genome sequence for the
+`prform` scores every nucleotide in genome sequence for the
 probability of a -1 or +1 frameshift event. The model is a 1D residual
 network with a 10 kb receptive field, trained on ~50,000 deduplicated NCBI
 viral genomes (Feb 2026). The trained checkpoint and calibrator are
-bundled with the package — no separate download required.
+bundled with the package and ready to run.
 
-This repo contains:
-
-| path | what it is |
-| --- | --- |
-| `prform_pkg/` | the installable Python package (CLI + API + bundled model) |
-| `data_prep/`, `notebooks/`, `research/` | training data preparation, exploration, and figures |
-| `annotations/`, `recode/`, `tests/` | supporting utilities and dataset-level tests |
-| `training_data/` | training data templates and metadata |
 
 ## Install
 
@@ -49,45 +41,72 @@ prform download-examples ./prform_examples
 # 2. run a prediction (positive: should peak near the labeled site)
 prform predict prform_examples/plus1_PRF/influenza_pax.fasta \
     --outdir prform_test/plus1
-
-# 3. inspect the output
-cat prform_test/plus1/predictions.csv
 ```
+
+## Output
 
 Each `predict` run writes two files into `--outdir`:
 
-- `predictions.csv` — one row per FASTA record (sequence-level probability
-  and top-k predicted peaks with their frameshift type and position).
-- `predictions.h5` — full per-nucleotide calibrated probability tracks
-  (`no_PRF_prob`, `minus1_PRF_prob`, `plus1_PRF_prob`, plus flank-tolerant
-  signals), one HDF5 group per FASTA record.
-
-See [`prform_pkg/README.md`](prform_pkg/README.md) for the full output
-schema and Python API reference.
-
-## Test the install
-
-The bundled examples are organised by labeled frameshift class:
-
 ```
-prform_examples/
-    plus1_PRF/    influenza_pax.fasta
-    minus1_PRF/   coronavirus_khosta2.fasta, phage_tyson.fasta
-    no_PRF/       monkeypox, ledantevirus, nanovirus, ourmiavirus, orbivirus
+results/
+    predictions.csv     one row per FASTA record (summary)
+    predictions.h5      full per-nucleotide calibrated probability tracks
 ```
 
-Run a positive and a negative to sanity-check the install:
+### `predictions.csv` — one row per record
 
-```bash
-prform predict prform_examples/minus1_PRF/coronavirus_khosta2.fasta \
-    --outdir prform_test/minus1     # expect a peak near pos 13248, top1_type == -1
+| column | meaning |
+| --- | --- |
+| `accession_id` | FASTA record id (the first whitespace-separated token of the header) |
+| `length` | sequence length in nt |
+| `sequence_prob` | calibrated **sequence-level** probability that the record contains *any* PRF site. Comes directly from the calibrator's isotonic regressor on `max(P(-1) + P(+1))` along the sequence — no extra thresholding |
+| `top{k}_pos` | 1-indexed nt position of the k-th highest predicted peak (k = 1 … `--top-k`, default 3) |
+| `top{k}_prob` | calibrated PRF probability at that peak |
+| `top{k}_type` | predicted frameshift class at that peak: `-1` (-1 PRF), `+1` (+1 PRF), or `0` (no frameshift detected) |
+| `top{k}_flank_minus1` | flank-tolerant -1-frame signal at that peak (calibrated probability that *any* true -1 site exists within ±k nt) |
+| `top{k}_flank_plus1` | flank-tolerant +1-frame signal at that peak |
 
-prform predict prform_examples/no_PRF/nanovirus.fasta \
-    --outdir prform_test/no_prf     # expect sequence_prob close to 0
+A practical reading: `sequence_prob` answers *"is there a PRF in this
+sequence?"*; `top1_pos` and `top1_type` answer *"where, and which kind?"*.
+
+
+### `predictions.h5` — full per-nucleotide tracks
+
+```
+records/                              # per-record summary scalars (R = number of records)
+    accession_id     (R,) str
+    length           (R,) int
+    sequence_prob    (R,) float32     # same value as the CSV column
+    top{k}_pos       (R,) int
+    top{k}_prob      (R,) float32
+    top{k}_type      (R,) int8        # -1, 0, or +1
+    top{k}_flank_minus1  (R,) float32
+    top{k}_flank_plus1   (R,) float32
+per_nucleotide/                       # one group per FASTA record
+    {accession_id}/                   # L = length of that record
+        no_PRF_prob      (L,) float32
+        minus1_PRF_prob  (L,) float32
+        plus1_PRF_prob   (L,) float32
+        flank_minus1     (L,) float32
+        flank_plus1      (L,) float32
 ```
 
-Each labeled-positive FASTA header carries its expected PRF position for
-direct comparison with `top1_pos` in the output CSV.
+The three `*_PRF_prob` arrays are the calibrated 3-class probabilities at
+every nucleotide. The two `flank_*` arrays
+are flank-tolerant max-pooled signals (window ±3 nt) — useful when the
+slippery site is known approximately but not to single-nt precision.
+
+Read a record's tracks in Python:
+
+```python
+import h5py
+with h5py.File("results/predictions.h5") as f:
+    for acc in f["records/accession_id"][:]:
+        g = f[f"per_nucleotide/{acc}"]
+        prf_track = g["minus1_PRF_prob"][:] + g["plus1_PRF_prob"][:]   # P(any PRF) per nt
+```
+
+
 
 ## Python API
 
