@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="PRForm_Logo.png" alt="PRForm logo" width="360">
+</p>
+
 # PRForm
 
 Deep-learning Prediction of Programmed Ribosomal Frameshift (PRF) sites in
