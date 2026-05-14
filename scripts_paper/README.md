@@ -9,9 +9,9 @@
   `viral_data_all/ncbi_dataset/data/`
   `viral_data_all/ncbi_dataset/data_subset/`
 - `create_tables.py`
-  Builds the table files under `tables/`.
+  Builds the table files under `data/tables/`.
 - `create_final_dataset.py`
-  Builds `full2.csv`, `model_data_full2.csv`, and `model_data_full_string2.csv`. -->
+  Builds `data/model_data_full.csv` and `data/model_data_full_string.csv`. -->
 
 
 ## Expected environment
@@ -60,13 +60,16 @@ This creates the required files in `tables/`, including:
 
 - `assembly_data_report.csv`
 - `accession_record_table.csv`
+- `dataset_catalog.csv`
 - `gff_parsed.csv`
 - `mol_type_parsed.csv`
-- `CLEAN_gff2.csv`
+- `gff_slippage.csv`
+- `clusterRes_cluster.tsv`
 
-MMseqs2 outputs are written to `clustering_results/`, including:
+MMseqs2 outputs are written to `clustering_results/`, and the final TSV is also copied to `data/tables/`:
 
 - `clustering_results/clusterRes_cluster.tsv`
+- `data/tables/clusterRes_cluster.tsv`
 - `clustering_results/mmseqs_db*`
 - `clustering_results/clusterRes*`
 - `clustering_results/tmp_mmseqs/`
@@ -92,6 +95,12 @@ Create `accession_record_table.csv`:
 python scripts_paper/create_tables.py --table accession_record_table
 ```
 
+Create `dataset_catalog.csv`:
+
+```bash
+python scripts_paper/create_tables.py --table dataset_catalog
+```
+
 ### Step 3b: Build the GFF-derived tables
 
 Create `gff_parsed.csv`:
@@ -106,42 +115,50 @@ Create `mol_type_parsed.csv`:
 python scripts_paper/create_tables.py --table mol_type_parsed
 ```
 
-Create `CLEAN_gff2.csv`:
+Create `gff_slippage.csv`:
 
 ```bash
-python scripts_paper/create_tables.py --table clean_gff2
+python scripts_paper/create_tables.py --table gff_slippage
 ```
 
 ### Step 3c: Build the MMseqs2 clustering output
 
-Create `clustering_results/clusterRes_cluster.tsv`:
+Create `clusterRes_cluster.tsv`:
 
 ```bash
 python scripts_paper/create_tables.py --table cluster_res_cluster
 ```
+
+If `clusterRes_cluster.tsv` already exists in `clustering_results/` or `data/tables/`, the script reuses it instead of rerunning MMseqs2.
 
 ## Step 4: Build the final dataset
 
 Run:
 
 ```bash
-python scripts_paper/create_final_dataset.py --target all
+python scripts_paper/create_final_dataset.py
 ```
 
 This creates:
 
-- `full2.csv`
-- `model_data_full2.csv`
-- `model_data_full_string2.csv`
+- `data/model_data_full.csv`
 
-`model_data_full_string2.csv` is the final sequence-enriched dataset.
+## Optional: Build the final dataset with sequence strings
 
-## Optional: Build only the final sequence-enriched CSV
-
-If `full2.csv` and `model_data_full2.csv` already exist, you can just run:
+Run:
 
 ```bash
-python scripts_paper/create_final_dataset.py --target model_data_full_string2
+python scripts_paper/create_final_dataset.py --include-string
+```
+
+This creates:
+
+- `data/model_data_full_string.csv`
+
+You can also override the output path explicitly:
+
+```bash
+python scripts_paper/create_final_dataset.py --include-string --output data/custom_model_data_full_string.csv
 ```
 
 ## Notes on script references
