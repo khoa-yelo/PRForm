@@ -6,8 +6,8 @@ import shutil
 from pathlib import Path
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_ROOT = REPO_ROOT / "viral_data_all"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_ROOT = REPO_ROOT / "data" / "viral_data_all"
 
 
 def ensure_ncbi_dataset_root(root_dir: Path) -> Path:
@@ -69,7 +69,7 @@ def main() -> None:
         "--root",
         type=Path,
         default=DEFAULT_ROOT,
-        help="Root directory that should contain ncbi_dataset/ (default: viral_data_all)",
+        help="Root directory that should contain ncbi_dataset/ (default: data/viral_data_all)",
     )
     parser.add_argument(
         "--subset-mode",

@@ -3,15 +3,15 @@
 ## Files
 
 <!-- - `rehydrate_viral_data.sh`
-  Expands the dehydrated zip, runs `datasets rehydrate`, and normalizes the repo layout under `viral_data_all/`.
+  Expands the dehydrated zip, runs `datasets rehydrate`, and normalizes the repo layout under `data/viral_data_all/`.
 - `prepare_viral_data.py`
   Ensures the rehydrated package is shaped like this repo expects:
-  `viral_data_all/ncbi_dataset/data/`
-  `viral_data_all/ncbi_dataset/data_subset/`
+  `data/viral_data_all/ncbi_dataset/data/`
+  `data/viral_data_all/ncbi_dataset/data_subset/`
 - `create_tables.py`
-  Builds the table files under `tables/`.
+  Builds the table files under `data/tables/`.
 - `create_final_dataset.py`
-  Builds `full2.csv`, `model_data_full2.csv`, and `model_data_full_string2.csv`. -->
+  Builds `data/tables/model_data_full.csv` and `data/tables/model_data_full_string.csv`. -->
 
 
 ## Expected environment
@@ -40,12 +40,12 @@ Run the download command you referenced:
 datasets download genome taxon 10239 --dehydrated --include genome,gff3,cds,protein --filename viral_all_dehydrated.zip
 ```
 
-## Step 2: Rehydrate into `viral_data_all`
+## Step 2: Rehydrate into `data/viral_data_all`
 
 Run:
 
 ```bash
-bash scripts_paper/rehydrate_viral_data.sh viral_all_dehydrated.zip viral_data
+bash data_prep/paper/rehydrate_viral_data.sh viral_all_dehydrated.zip data/viral_data_all
 ```
 
 ## Step 3: Build the table files
@@ -53,20 +53,23 @@ bash scripts_paper/rehydrate_viral_data.sh viral_all_dehydrated.zip viral_data
 Run:
 
 ```bash
-python scripts_paper/create_tables.py --table all
+python data_prep/paper/create_tables.py --table all
 ```
 
 This creates the required files in `tables/`, including:
 
 - `assembly_data_report.csv`
 - `accession_record_table.csv`
+- `dataset_catalog.csv`
 - `gff_parsed.csv`
 - `mol_type_parsed.csv`
-- `CLEAN_gff2.csv`
+- `gff_slippage.csv`
+- `clusterRes_cluster.tsv`
 
-MMseqs2 outputs are written to `clustering_results/`, including:
+MMseqs2 outputs are written to `clustering_results/`, and the final TSV is also copied to `data/tables/`:
 
 - `clustering_results/clusterRes_cluster.tsv`
+- `data/tables/clusterRes_cluster.tsv`
 - `clustering_results/mmseqs_db*`
 - `clustering_results/clusterRes*`
 - `clustering_results/tmp_mmseqs/`
@@ -83,13 +86,19 @@ If you want to build the files separately instead of running `--table all`, use 
 Create `assembly_data_report.csv`:
 
 ```bash
-python scripts_paper/create_tables.py --table assembly_data_report
+python data_prep/paper/create_tables.py --table assembly_data_report
 ```
 
 Create `accession_record_table.csv`:
 
 ```bash
-python scripts_paper/create_tables.py --table accession_record_table
+python data_prep/paper/create_tables.py --table accession_record_table
+```
+
+Create `dataset_catalog.csv`:
+
+```bash
+python data_prep/paper/create_tables.py --table dataset_catalog
 ```
 
 ### Step 3b: Build the GFF-derived tables
@@ -97,51 +106,59 @@ python scripts_paper/create_tables.py --table accession_record_table
 Create `gff_parsed.csv`:
 
 ```bash
-python scripts_paper/create_tables.py --table gff_parsed
+python data_prep/paper/create_tables.py --table gff_parsed
 ```
 
 Create `mol_type_parsed.csv`:
 
 ```bash
-python scripts_paper/create_tables.py --table mol_type_parsed
+python data_prep/paper/create_tables.py --table mol_type_parsed
 ```
 
-Create `CLEAN_gff2.csv`:
+Create `gff_slippage.csv`:
 
 ```bash
-python scripts_paper/create_tables.py --table clean_gff2
+python data_prep/paper/create_tables.py --table gff_slippage
 ```
 
 ### Step 3c: Build the MMseqs2 clustering output
 
-Create `clustering_results/clusterRes_cluster.tsv`:
+Create `clusterRes_cluster.tsv`:
 
 ```bash
-python scripts_paper/create_tables.py --table cluster_res_cluster
+python data_prep/paper/create_tables.py --table cluster_res_cluster
 ```
+
+If `clusterRes_cluster.tsv` already exists in `clustering_results/` or `data/tables/`, the script reuses it instead of rerunning MMseqs2.
 
 ## Step 4: Build the final dataset
 
 Run:
 
 ```bash
-python scripts_paper/create_final_dataset.py --target all
+python data_prep/paper/create_final_dataset.py
 ```
 
 This creates:
 
-- `full2.csv`
-- `model_data_full2.csv`
-- `model_data_full_string2.csv`
+- `data/tables/model_data_full.csv`
 
-`model_data_full_string2.csv` is the final sequence-enriched dataset.
+## Optional: Build the final dataset with sequence strings
 
-## Optional: Build only the final sequence-enriched CSV
-
-If `full2.csv` and `model_data_full2.csv` already exist, you can just run:
+Run:
 
 ```bash
-python scripts_paper/create_final_dataset.py --target model_data_full_string2
+python data_prep/paper/create_final_dataset.py --include-string
+```
+
+This creates:
+
+- `data/tables/model_data_full_string.csv`
+
+You can also override the output path explicitly:
+
+```bash
+python data_prep/paper/create_final_dataset.py --include-string --output data/tables/custom_model_data_full_string.csv
 ```
 
 ## Notes on script references

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ZIP_PATH="${1:-viral_all_dehydrated.zip}"
-OUTPUT_DIR="${2:-viral_data_all}"
+OUTPUT_DIR="${2:-data/viral_data_all}"
 
 if ! command -v datasets >/dev/null 2>&1; then
   echo "Error: the 'datasets' CLI is not available in PATH." >&2
@@ -21,4 +21,4 @@ if [[ ! -d "${OUTPUT_DIR}/ncbi_dataset" ]]; then
 fi
 
 datasets rehydrate --directory "${OUTPUT_DIR}"
-python3 scripts_paper/prepare_viral_data.py --root "${OUTPUT_DIR}" --subset-mode copy
+python3 data_prep/paper/prepare_viral_data.py --root "${OUTPUT_DIR}" --subset-mode copy

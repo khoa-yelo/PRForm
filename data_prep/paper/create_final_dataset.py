@@ -9,7 +9,7 @@ import pandas as pd
 from Bio import SeqIO
 from ete3 import NCBITaxa
 
-from create_tables import (
+from data_prep.paper.create_tables import (
     CLUSTER_TSV_PATH,
     DATA_DIR,
     DATA_SUBSET_DIR,
@@ -18,14 +18,12 @@ from create_tables import (
     TABLES_DIR,
     create_accession_record_table,
     create_assembly_data_report,
-    create_clean_gff2,
+    create_gff_slippage,
     create_cluster_res_cluster,
 )
 
-
-FULL2_PATH = REPO_ROOT / "full2.csv"
-MODEL_DATA_FULL2_PATH = REPO_ROOT / "model_data_full2.csv"
-MODEL_DATA_FULL_STRING2_PATH = REPO_ROOT / "model_data_full_string2.csv"
+MODEL_DATA_FULL_PATH = TABLES_DIR / "model_data_full.csv"
+MODEL_DATA_FULL_STRING_PATH = TABLES_DIR / "model_data_full_string.csv"
 
 
 def _drop_unnamed_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -36,11 +34,15 @@ def _ensure_parent(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
 
 
+def _default_output_path(include_string: bool) -> Path:
+    return MODEL_DATA_FULL_STRING_PATH if include_string else MODEL_DATA_FULL_PATH
+
+
 def _ensure_table_dependencies() -> None:
     dependencies = [
         (TABLES_DIR / "assembly_data_report.csv", create_assembly_data_report),
         (TABLES_DIR / "accession_record_table.csv", create_accession_record_table),
-        (TABLES_DIR / "CLEAN_gff2.csv", create_clean_gff2),
+        (TABLES_DIR / "gff_slippage.csv", create_gff_slippage),
         (CLUSTER_TSV_PATH, create_cluster_res_cluster),
     ]
     for path, builder in dependencies:
@@ -109,13 +111,32 @@ class TaxonomyLookup:
         self.cache[taxid_int] = result
         return result
 
-
-def create_full2(output_path: Path = FULL2_PATH) -> Path:
+def build_assembly_enrichment() -> pd.DataFrame:
     _ensure_table_dependencies()
 
+    assembly = pd.read_csv(TABLES_DIR / "assembly_data_report.csv")
+    assembly = _drop_unnamed_columns(assembly)
+    assembly["fna_path"] = assembly["accession"].apply(find_genomic_path)
+
+    taxonomy = TaxonomyLookup()
+    assembly[["species", "genus", "species_id", "genus_id"]] = assembly["taxid"].apply(
+        lambda value: pd.Series(taxonomy.species_and_genus(value))
+    )
+    return assembly
+
+
+def create_model_data_full(
+    output_path: Path | None = None,
+    include_string: bool = False,
+) -> Path:
+    _ensure_table_dependencies()
+    if output_path is None:
+        output_path = _default_output_path(include_string)
+
     cluster = pd.read_csv(CLUSTER_TSV_PATH, sep="\t", names=["cluster", "ID"])
-    accession_record = pd.read_csv(TABLES_DIR / "accession_record_table.csv")
-    gff_collapsed = _drop_unnamed_columns(pd.read_csv(TABLES_DIR / "CLEAN_gff2.csv"))
+    accession_record = _drop_unnamed_columns(pd.read_csv(TABLES_DIR / "accession_record_table.csv"))
+    gff_collapsed = _drop_unnamed_columns(pd.read_csv(TABLES_DIR / "gff_slippage.csv"))
+    assembly = build_assembly_enrichment()
 
     full = cluster.merge(accession_record, how="left", left_on="ID", right_on="record_id").drop(columns=["ID"])
     full = full.merge(gff_collapsed, how="left", on="record_id").drop(
@@ -133,36 +154,6 @@ def create_full2(output_path: Path = FULL2_PATH) -> Path:
         ],
         errors="ignore",
     )
-
-    _ensure_parent(output_path)
-    full.to_csv(output_path, index=False)
-    return output_path
-
-
-def build_assembly_enrichment() -> pd.DataFrame:
-    _ensure_table_dependencies()
-
-    assembly = pd.read_csv(TABLES_DIR / "assembly_data_report.csv")
-    assembly = _drop_unnamed_columns(assembly)
-    assembly["fna_path"] = assembly["accession"].apply(find_genomic_path)
-
-    taxonomy = TaxonomyLookup()
-    assembly[["species", "genus", "species_id", "genus_id"]] = assembly["taxid"].apply(
-        lambda value: pd.Series(taxonomy.species_and_genus(value))
-    )
-    return assembly
-
-
-def create_model_data_full2(
-    full2_path: Path = FULL2_PATH,
-    output_path: Path = MODEL_DATA_FULL2_PATH,
-) -> Path:
-    if not full2_path.exists():
-        create_full2(full2_path)
-
-    full = _drop_unnamed_columns(pd.read_csv(full2_path))
-    assembly = build_assembly_enrichment()
-
     full = full.merge(assembly, how="left", on="accession").drop(
         columns=[
             "assembly_level",
@@ -204,6 +195,9 @@ def create_model_data_full2(
         "genus_name",
     ]
 
+    if include_string:
+        model_data_full = extract_nucleotides(model_data_full)
+
     _ensure_parent(output_path)
     model_data_full.to_csv(output_path, index=False)
     return output_path
@@ -244,47 +238,24 @@ def extract_nucleotides(df: pd.DataFrame, base_dir: Path = SCRIPTS_PAPER_DIR) ->
     out["sequence"] = sequences
     return out
 
-
-def create_model_data_full_string2(
-    model_data_full2_path: Path = MODEL_DATA_FULL2_PATH,
-    output_path: Path = MODEL_DATA_FULL_STRING2_PATH,
-) -> Path:
-    if not model_data_full2_path.exists():
-        create_model_data_full2(output_path=model_data_full2_path)
-
-    model_data_full = _drop_unnamed_columns(pd.read_csv(model_data_full2_path))
-    model_data_full_string = extract_nucleotides(model_data_full)
-
-    _ensure_parent(output_path)
-    model_data_full_string.to_csv(output_path, index=False)
-    return output_path
-
-
-TARGET_BUILDERS = {
-    "full2": create_full2,
-    "model_data_full2": create_model_data_full2,
-    "model_data_full_string2": create_model_data_full_string2,
-    "all": lambda: (
-        create_full2(),
-        create_model_data_full2(),
-        create_model_data_full_string2(),
-    ),
-}
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Build full2.csv, model_data_full2.csv, and model_data_full_string2.csv."
+        description="Build the final dataset, with an optional sequence string column."
     )
     parser.add_argument(
-        "--target",
-        choices=["all", "full2", "model_data_full2", "model_data_full_string2"],
-        default="all",
-        help="Choose which output to build.",
+        "--include-string",
+        action="store_true",
+        help="Include sequence strings and write model_data_full_string.csv.",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional output path. Defaults to the standard filename for the selected mode.",
     )
     args = parser.parse_args()
 
-    TARGET_BUILDERS[args.target]()
+    create_model_data_full(output_path=args.output, include_string=args.include_string)
 
 
 if __name__ == "__main__":
