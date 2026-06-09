@@ -87,14 +87,38 @@ def _bytes_to_str(arr):
 # Build training set
 # ---------------------------------------------------------------------------
 
+def _taxonomic_weights(rec_keys):
+    """Return per-record weights = 1 / count(key) so every taxon contributes equally."""
+    from collections import Counter
+    counts = Counter(rec_keys)
+    return np.array([1.0 / counts[k] for k in rec_keys], dtype=np.float32)
+
+
+def _read_taxon_keys(meta, n_blocks, level, acc_fallback):
+    """Read per-block taxon keys from H5 metadata. level in {'species','genus'}.
+
+    Falls back from {level}_taxid -> {level}_name -> accession_id (no grouping).
+    """
+    taxid_key = f"{level}_taxid"
+    name_key = f"{level}_name"
+    if taxid_key in meta:
+        return [str(v) for v in meta[taxid_key][:]]
+    if name_key in meta:
+        return _bytes_to_str(meta[name_key][:])
+    return list(acc_fallback)
+
+
 def build_training_set(shard_dirs, neg_ratio, flank_k, logger,
-                        seed=42, chunk_size=100, min_neg_per_block=500):
+                        seed=42, chunk_size=100, min_neg_per_block=500,
+                        seq_balance_by="none"):
     rng = np.random.default_rng(seed)
     pos_buf = defaultdict(list)
     neg_buf = defaultdict(list)
     record_blocks = defaultdict(list)  # (acc, rec) -> list of (max_prf, has_pos)
+    record_taxon = {}                  # (acc, rec) -> taxon key (empty when balance=none)
 
     win_size = 2 * flank_k + 1
+    collect_taxon = seq_balance_by in ("species", "genus")
 
     for sd in shard_dirs:
         h5_path = os.path.join(sd, "predictions.h5")
@@ -105,6 +129,8 @@ def build_training_set(shard_dirs, neg_ratio, flank_k, logger,
             N = f["probs_3"].shape[0]
             acc_all = _bytes_to_str(f["metadata"]["accession_id"][:])
             rec_all = _bytes_to_str(f["metadata"]["record_id"][:])
+            taxon_all = (_read_taxon_keys(f["metadata"], N, seq_balance_by, acc_all)
+                         if collect_taxon else None)
             logger.info("Shard %s: %d blocks", os.path.basename(sd), N)
 
             for i_start in range(0, N, chunk_size):
@@ -160,9 +186,12 @@ def build_training_set(shard_dirs, neg_ratio, flank_k, logger,
                         neg_buf["lbl1"].append(lbl1v[s])
                         neg_buf["lbl2"].append(lbl2v[s])
 
-                    record_blocks[(acc_all[gi], rec_all[gi])].append(
+                    key = (acc_all[gi], rec_all[gi])
+                    record_blocks[key].append(
                         (float((p1v + p2v).max()), bool(pos_mask.any()))
                     )
+                    if collect_taxon and key not in record_taxon:
+                        record_taxon[key] = taxon_all[gi]
 
         n_pos_so_far = sum(a.size for a in pos_buf.get("p1", []))
         n_neg_so_far = sum(a.size for a in neg_buf.get("p1", []))
@@ -185,16 +214,27 @@ def build_training_set(shard_dirs, neg_ratio, flank_k, logger,
     nt = {k: np.concatenate([pos_arr[k], neg_arr[k]]) for k in pos_arr}
     logger.info("Per-nt training set: %d positives, %d negatives", n_pos, n_neg)
 
+    rec_keys = list(record_blocks.keys())
     rec_max = np.asarray(
-        [max(b[0] for b in v) for v in record_blocks.values()], dtype=np.float32,
+        [max(b[0] for b in record_blocks[k]) for k in rec_keys], dtype=np.float32,
     )
     rec_lbl = np.asarray(
-        [int(any(b[1] for b in v)) for v in record_blocks.values()], dtype=np.int8,
+        [int(any(b[1] for b in record_blocks[k])) for k in rec_keys], dtype=np.int8,
     )
     logger.info("Record-level set: %d records (%d positive)",
                 rec_max.size, int(rec_lbl.sum()))
 
-    return nt, rec_max, rec_lbl
+    if collect_taxon:
+        rec_taxon = np.asarray([record_taxon[k] for k in rec_keys], dtype=object)
+        rec_weights = _taxonomic_weights(rec_taxon.tolist())
+        n_taxa = len(set(rec_taxon.tolist()))
+        n_pos_taxa = len(set(t for t, lbl in zip(rec_taxon.tolist(), rec_lbl) if lbl))
+        logger.info("Balancing iso_seq by %s: %d distinct %s (%d with positive record)",
+                    seq_balance_by, n_taxa, seq_balance_by, n_pos_taxa)
+    else:
+        rec_weights = None
+
+    return nt, rec_max, rec_lbl, rec_weights
 
 
 # ---------------------------------------------------------------------------
@@ -205,7 +245,7 @@ def _new_iso():
     return IsotonicRegression(out_of_bounds="clip", y_min=0.0, y_max=1.0)
 
 
-def fit_calibrator(nt, rec_max, rec_lbl, flank_k, logger):
+def fit_calibrator(nt, rec_max, rec_lbl, flank_k, logger, rec_weights=None):
     iso_c0 = _new_iso(); iso_c1 = _new_iso(); iso_c2 = _new_iso()
     iso_m_flank = _new_iso(); iso_p_flank = _new_iso(); iso_seq = _new_iso()
 
@@ -219,8 +259,14 @@ def fit_calibrator(nt, rec_max, rec_lbl, flank_k, logger):
     iso_m_flank.fit(nt["w1"], nt["lbl1"].astype(np.float32))
     logger.info("Fit iso_plus1_flank on %d points ...", nt["w2"].size)
     iso_p_flank.fit(nt["w2"], nt["lbl2"].astype(np.float32))
-    logger.info("Fit iso_seq on %d records ...", rec_max.size)
-    iso_seq.fit(rec_max, rec_lbl.astype(np.float32))
+    if rec_weights is None:
+        logger.info("Fit iso_seq on %d records (unweighted) ...", rec_max.size)
+        iso_seq.fit(rec_max, rec_lbl.astype(np.float32))
+    else:
+        logger.info("Fit iso_seq on %d records, sum(weights)=%.2f, pos sum(weights)=%.2f ...",
+                    rec_max.size, float(rec_weights.sum()),
+                    float(rec_weights[rec_lbl > 0].sum()))
+        iso_seq.fit(rec_max, rec_lbl.astype(np.float32), sample_weight=rec_weights)
 
     return PRFormCalibrator(
         iso_class0=iso_c0, iso_class1=iso_c1, iso_class2=iso_c2,
@@ -288,11 +334,12 @@ def cmd_fit(args, logger):
 
     os.makedirs(args.output_dir, exist_ok=True)
 
-    nt, rec_max, rec_lbl = build_training_set(
+    nt, rec_max, rec_lbl, rec_weights = build_training_set(
         shard_dirs, args.neg_ratio, args.flank_k, logger,
-        seed=args.seed,
+        seed=args.seed, seq_balance_by=args.seq_balance_by,
     )
-    calibrator = fit_calibrator(nt, rec_max, rec_lbl, args.flank_k, logger)
+    calibrator = fit_calibrator(nt, rec_max, rec_lbl, args.flank_k, logger,
+                                rec_weights=rec_weights)
 
     metrics = evaluate(calibrator, nt, rec_max, rec_lbl, args.output_dir, logger)
     metrics["config"] = {
@@ -300,6 +347,7 @@ def cmd_fit(args, logger):
         "flank_k": args.flank_k,
         "seed": args.seed,
         "n_shards": len(shard_dirs),
+        "seq_balance_by": args.seq_balance_by,
     }
     metrics_path = os.path.join(args.output_dir, "calibration_metrics.json")
     with open(metrics_path, "w") as fh:
@@ -433,6 +481,13 @@ def main():
     p_fit.add_argument("--neg_ratio",        type=int, default=1000)
     p_fit.add_argument("--flank_k",          type=int, default=3)
     p_fit.add_argument("--seed",             type=int, default=42)
+    p_fit.add_argument(
+        "--seq_balance_by", type=str, default="none",
+        choices=["none", "species", "genus"],
+        help=("Weight iso_seq so each species/genus contributes equally "
+              "(weight=1/count). Default 'none' preserves legacy behavior. "
+              "Reads {species,genus}_taxid (then _name) from H5 metadata."),
+    )
 
     p_apply = sub.add_parser("apply", help="Apply saved calibrator to a predictions.h5.")
     p_apply.add_argument("--predictions", type=str, required=True)
