@@ -22,6 +22,8 @@ SEED = 42
 
 def parse_args():
     p = argparse.ArgumentParser()
+    p.add_argument("--input", default=INPUT_PATH,
+                   help="Input CSV to split (default: the v2 template).")
     p.add_argument("--outdir", default=DEFAULT_OUTDIR)
     p.add_argument("--val_frac", type=float, default=0.05)
     p.add_argument("--seed", type=int, default=SEED)
@@ -32,7 +34,7 @@ def main():
     args = parse_args()
     rng = np.random.RandomState(args.seed)
 
-    df = pd.read_csv(INPUT_PATH)
+    df = pd.read_csv(args.input)
     print(f"Loaded {len(df)} rows  •  "
           f"{df['species_taxid'].nunique()} species  •  "
           f"{df['genus_merged'].nunique()} genera")

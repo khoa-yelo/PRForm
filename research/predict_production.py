@@ -19,7 +19,14 @@ Outputs (in --output_dir)
 predictions.h5
     /records/accession_id        (R,)  str   sequence id from FASTA header
     /records/length              (R,)  int   real sequence length (post-strip)
-    /records/sequence_prob       (R,)  f32   P(record contains a PRF site)
+    /records/sequence_prob       (R,)  f32   P(record contains a PRF site); with
+                                             --both-strands this is the per-record
+                                             max over forward/reverse strands
+    /records/strand              (R,)  str   winning strand ('+' or '-'); always
+                                             '+' without --both-strands
+    /records/sequence_prob_fwd   (R,)  f32   forward-strand sequence_prob
+    /records/sequence_prob_rev   (R,)  f32   reverse-strand sequence_prob (NaN
+                                             without --both-strands)
     /records/raw_max_prf_prob    (R,)  f32   raw model max(p(-1)+p(+1))
     /records/top{1,2,3}_pos      (R,)  int   1-based pos of top peak (calibrated PRF prob)
     /records/top{1,2,3}_prob     (R,)  f32   calibrated PRF prob at peak
@@ -62,7 +69,8 @@ from torch.utils.data import DataLoader
 
 from calibrator import PRFormCalibrator
 from predict import (
-    _InMemoryDataset, _load_blocks_from_sequences, _load_model, _run_inference,
+    _InMemoryDataset, _load_model, _parse_fasta, _run_inference,
+    _sequence_to_blocks,
 )
 
 
@@ -84,6 +92,12 @@ def parse_args():
     p.add_argument("--dropout",      type=float, default=0.4)
     p.add_argument("--top_k",        type=int,   default=3)
     p.add_argument("--num_workers",  type=int,   default=1)
+    p.add_argument("--both-strands", dest="both_strands", action="store_true",
+                   help="Score each record on the forward strand AND its "
+                        "reverse complement, then report the higher-scoring "
+                        "strand per record. PRForm is a directional detector, "
+                        "so a PRF encoded on the minus strand of the input is "
+                        "only seen on the reverse-complement pass.")
     return p.parse_args()
 
 
@@ -101,6 +115,22 @@ def _find_top_k(prf_prob, type_arr, k):
     while len(out) < k:
         out.append({"pos": -1, "prob": float("nan"), "type": 0})
     return out
+
+
+def _compute_peaks(cal, fm1, fp1, top_k):
+    """Top-k calibrated PRF peaks + their flank-track values, from per-nt tracks."""
+    prf_prob = cal[1] + cal[2]
+    pred_cls = cal.argmax(axis=0)
+    type_arr = np.array([_TYPE_LABEL[int(c)] for c in pred_cls], dtype=np.int8)
+    top = _find_top_k(prf_prob, type_arr, k=top_k)
+    for t in top:
+        if 0 < t["pos"] <= fm1.size:
+            t["flank_minus1"] = float(fm1[t["pos"] - 1])
+            t["flank_plus1"] = float(fp1[t["pos"] - 1])
+        else:
+            t["flank_minus1"] = float("nan")
+            t["flank_plus1"] = float("nan")
+    return top
 
 
 def calibrate_per_block(probs_3, calibrator, logger):
@@ -147,17 +177,7 @@ def aggregate_records(probs_3, valid_mask, meta,
         fm1 = fm1_full[v_full].astype(np.float32)
         fp1 = fp1_full[v_full].astype(np.float32)
 
-        prf_prob = cal[1] + cal[2]
-        pred_cls = cal.argmax(axis=0)
-        type_arr = np.array([_TYPE_LABEL[int(c)] for c in pred_cls], dtype=np.int8)
-        top = _find_top_k(prf_prob, type_arr, k=top_k)
-        for t in top:
-            if 0 < t["pos"] <= fm1.size:
-                t["flank_minus1"] = float(fm1[t["pos"] - 1])
-                t["flank_plus1"] = float(fp1[t["pos"] - 1])
-            else:
-                t["flank_minus1"] = float("nan")
-                t["flank_plus1"] = float("nan")
+        top = _compute_peaks(cal, fm1, fp1, top_k)
 
         raw_max = float((raw[1] + raw[2]).max())
         seq_prob = calibrator.transform_sequence(raw_max)
@@ -213,6 +233,21 @@ def write_outputs(records_data, output_dir, top_k, logger):
             data=np.asarray([r["sequence_prob"] for r in records_data], dtype=np.float32),
         )
         rg.create_dataset(
+            "strand",
+            data=np.array([r.get("strand", "+") for r in records_data], dtype=object),
+            dtype=vlen,
+        )
+        rg.create_dataset(
+            "sequence_prob_fwd",
+            data=np.asarray([r.get("sequence_prob_fwd", np.nan) for r in records_data],
+                            dtype=np.float32),
+        )
+        rg.create_dataset(
+            "sequence_prob_rev",
+            data=np.asarray([r.get("sequence_prob_rev", np.nan) for r in records_data],
+                            dtype=np.float32),
+        )
+        rg.create_dataset(
             "raw_max_prf_prob",
             data=np.asarray([r["raw_max_prf_prob"] for r in records_data], dtype=np.float32),
         )
@@ -258,6 +293,9 @@ def write_outputs(records_data, output_dir, top_k, logger):
             "record_id": r["record_id"],
             "length": r["length"],
             "sequence_prob": r["sequence_prob"],
+            "strand": r.get("strand", "+"),
+            "sequence_prob_fwd": r.get("sequence_prob_fwd", float("nan")),
+            "sequence_prob_rev": r.get("sequence_prob_rev", float("nan")),
             "raw_max_prf_prob": r["raw_max_prf_prob"],
         }
         for k in range(1, top_k + 1):
@@ -270,6 +308,85 @@ def write_outputs(records_data, output_dir, top_k, logger):
         rows.append(row)
     pd.DataFrame(rows).to_csv(csv_path, index=False)
     logger.info("Wrote %s", csv_path)
+
+
+def build_blocks(fasta, strand, block_len, flank, logger):
+    """Build blocks for one strand. strand='-' reverse-complements each record
+    (same canonicalization create_datasets.py applies to minus-strand records)."""
+    blocks = []
+    for seq_id, sequence in _parse_fasta(fasta):
+        blocks.extend(_sequence_to_blocks(
+            seq_id=seq_id, sequence=sequence, strand=strand,
+            prf_positions_1b=[], prf_types=[],
+            block_len=block_len, flank=flank, extra_meta={},
+        ))
+    logger.info("Built %d blocks for strand '%s'", len(blocks), strand)
+    return blocks
+
+
+def score_blocks(blocks, model, device, calibrator, args, logger):
+    """Run inference + per-block calibration + record aggregation for one strand."""
+    dataset = _InMemoryDataset(blocks)
+    loader = DataLoader(
+        dataset, batch_size=args.batch_size, shuffle=False,
+        num_workers=args.num_workers,
+    )
+    probs_3, _, valid_mask, meta = _run_inference(model, loader, device, logger)
+    cal_b, fm1_b, fp1_b = calibrate_per_block(probs_3, calibrator, logger)
+    return aggregate_records(
+        probs_3, valid_mask, meta, cal_b, fm1_b, fp1_b,
+        calibrator, args.top_k, logger,
+    )
+
+
+def _flip_to_forward(rec, top_k):
+    """Reverse a minus-strand record's per-nt tracks back to forward-genome
+    coordinate order so positions/profiles align with the input orientation.
+    Class channels are unchanged (a -1 PRF read on the minus strand is still
+    -1); only position order is mirrored. Peaks are recomputed afterward."""
+    rec["raw_probs_3"] = rec["raw_probs_3"][:, ::-1].copy()
+    rec["cal_probs_3"] = rec["cal_probs_3"][:, ::-1].copy()
+    rec["flank_minus1"] = rec["flank_minus1"][::-1].copy()
+    rec["flank_plus1"] = rec["flank_plus1"][::-1].copy()
+    rec["top"] = _compute_peaks(
+        rec["cal_probs_3"], rec["flank_minus1"], rec["flank_plus1"], top_k)
+    return rec
+
+
+def merge_strands(fwd_records, rev_records, top_k, logger):
+    """Per record, keep the higher-scoring strand. Adds strand /
+    sequence_prob_fwd / sequence_prob_rev fields. Minus-strand winners are
+    flipped back to forward-genome coordinates."""
+    rev_by_key = {(r["accession_id"], r["record_id"]): r for r in rev_records}
+    out = []
+    n_rev_wins = 0
+    for f in fwd_records:
+        key = (f["accession_id"], f["record_id"])
+        r = rev_by_key.pop(key, None)
+        f_prob = f["sequence_prob"]
+        if r is not None and r["sequence_prob"] > f_prob:
+            r = _flip_to_forward(r, top_k)
+            r["strand"] = "-"
+            r["sequence_prob_fwd"] = f_prob
+            r["sequence_prob_rev"] = r["sequence_prob"]
+            out.append(r)
+            n_rev_wins += 1
+        else:
+            f["strand"] = "+"
+            f["sequence_prob_fwd"] = f_prob
+            f["sequence_prob_rev"] = (r["sequence_prob"] if r is not None
+                                      else float("nan"))
+            out.append(f)
+    # Defensive: records present only on the reverse pass.
+    for r in rev_by_key.values():
+        r = _flip_to_forward(r, top_k)
+        r["strand"] = "-"
+        r["sequence_prob_fwd"] = float("nan")
+        r["sequence_prob_rev"] = r["sequence_prob"]
+        out.append(r)
+    logger.info("Both-strands merge: %d records, reverse strand won for %d",
+                len(out), n_rev_wins)
+    return out
 
 
 def main():
@@ -286,43 +403,40 @@ def main():
     logger = logging.getLogger("predict_production")
 
     logger.info("FASTA: %s", args.fasta)
-    blocks = _load_blocks_from_sequences(args.fasta, args.block_len, args.flank, logger)
-    if not blocks:
+    fwd_blocks = build_blocks(args.fasta, "+", args.block_len, args.flank, logger)
+    if not fwd_blocks:
         logger.error("No blocks produced from %s — aborting.", args.fasta)
         sys.exit(1)
-    dataset = _InMemoryDataset(blocks)
-    logger.info("Built %d blocks (block_len=%d, flank=%d)",
-                len(dataset), args.block_len, args.flank)
-
-    loader = DataLoader(
-        dataset, batch_size=args.batch_size, shuffle=False,
-        num_workers=args.num_workers,
-    )
+    logger.info("block_len=%d, flank=%d, both_strands=%s",
+                args.block_len, args.flank, args.both_strands)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Device: %s", device)
     model = _load_model(
         args.checkpoint, args.arch, args.flank,
-        in_channels=dataset.in_channels,
+        in_channels=_InMemoryDataset(fwd_blocks).in_channels,
         mid_channels=args.mid_channels, dropout=args.dropout, device=device,
     )
     logger.info("Loaded %s from %s", model.__class__.__name__, args.checkpoint)
-
-    logger.info("Running inference ...")
-    probs_3, _, valid_mask, meta = _run_inference(model, loader, device, logger)
-    logger.info("Inference done: %d blocks", probs_3.shape[0])
 
     logger.info("Loading calibrator: %s", args.calibrator)
     calibrator = PRFormCalibrator.load(args.calibrator)
     logger.info("Calibrator: %r", calibrator)
 
-    cal_b, fm1_b, fp1_b = calibrate_per_block(probs_3, calibrator, logger)
+    logger.info("Scoring forward strand ...")
+    fwd_records = score_blocks(fwd_blocks, model, device, calibrator, args, logger)
 
-    records_data = aggregate_records(
-        probs_3, valid_mask, meta,
-        cal_b, fm1_b, fp1_b,
-        calibrator, args.top_k, logger,
-    )
+    if args.both_strands:
+        logger.info("Scoring reverse-complement strand ...")
+        rev_blocks = build_blocks(args.fasta, "-", args.block_len, args.flank, logger)
+        rev_records = score_blocks(rev_blocks, model, device, calibrator, args, logger)
+        records_data = merge_strands(fwd_records, rev_records, args.top_k, logger)
+    else:
+        for r in fwd_records:
+            r["strand"] = "+"
+            r["sequence_prob_fwd"] = r["sequence_prob"]
+            r["sequence_prob_rev"] = float("nan")
+        records_data = fwd_records
 
     write_outputs(records_data, args.output_dir, args.top_k, logger)
     logger.info("Done. Output -> %s", args.output_dir)

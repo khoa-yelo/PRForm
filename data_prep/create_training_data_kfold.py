@@ -10,6 +10,7 @@ Output: one directory per fold under training_data/genus_block_kfold/
   fold_0/training_data.csv  ... fold_4/training_data.csv
 """
 
+import argparse
 import os
 import pandas as pd
 import numpy as np
@@ -18,6 +19,15 @@ INPUT_PATH = "/projects/m000151/khoa/repos/PRForm/training_data/training_data_te
 OUTPUT_DIR = "/projects/m000151/khoa/repos/PRForm/training_data/genus_block_kfold"
 K = 5
 SEED = 42
+
+_ap = argparse.ArgumentParser(description=__doc__)
+_ap.add_argument("--input", default=INPUT_PATH,
+                 help="Input CSV to fold (default: the v2 template).")
+_ap.add_argument("--output_dir", default=OUTPUT_DIR,
+                 help="Where to write fold_{0..K-1}/training_data.csv.")
+_args = _ap.parse_args()
+INPUT_PATH = _args.input
+OUTPUT_DIR = _args.output_dir
 
 df = pd.read_csv(INPUT_PATH)
 print(f"Loaded {len(df)} rows, {df['genus_merged'].nunique()} unique genera")
