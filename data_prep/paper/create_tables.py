@@ -4,6 +4,7 @@ import argparse
 import ast
 import csv
 import gc
+import glob
 import json
 import os
 import shutil
@@ -514,13 +515,13 @@ def create_gff_slippage( ##CONFIRMED
 ##### MMSEQS2 CLUSTERING #####
 
 def _find_genomic_fna_files(data_dir: Path) -> list[Path]:
-    files: list[Path] = []
-    for path in data_dir.rglob("*_genomic.fna"):
-        name = path.name.lower()
-        if name.startswith(("cds_", "rna_", "protein_")):
-            continue
-        files.append(path)
-    return sorted(files)
+    file_pattern = "**/GC*_genomic.fna"
+    fasta_files = [
+        f
+        for f in glob.glob(os.path.join(data_dir, file_pattern), recursive=True)
+        if "cds" not in os.path.basename(f)
+    ]
+    return [Path(f) for f in sorted(fasta_files)]
 
 
 def create_cluster_res_cluster(
