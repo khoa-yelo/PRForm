@@ -21,6 +21,7 @@ from prform._model import PRForm_10k
 _DEFAULT_BLOCK_LEN = 15000
 _DEFAULT_FLANK = 5000
 _TYPE_LABEL = {0: 0, 1: -1, 2: 1}
+_TOP_PEAK_MIN_DISTANCE = 30
 
 
 def _load_bundled_checkpoint(device):
@@ -40,14 +41,28 @@ def _to_device(device):
     return torch.device(device)
 
 
-def _find_top_k(prf_prob, type_arr, k):
-    n = min(k, prf_prob.size)
-    if n == 0:
+def _find_top_k(prf_prob, type_arr, k, min_distance=_TOP_PEAK_MIN_DISTANCE):
+    """Return separated PRF probability peaks, not adjacent bases in one bump."""
+    if k <= 0:
+        return []
+
+    scores = np.asarray(prf_prob)
+    valid_idx = np.flatnonzero(np.isfinite(scores))
+    if valid_idx.size == 0:
         return [{"pos": -1, "prob": float("nan"), "type": 0}] * k
-    top_idx = np.argsort(prf_prob)[-n:][::-1]
+
+    min_distance = max(0, int(min_distance))
+    ordered_idx = valid_idx[np.argsort(scores[valid_idx])[::-1]]
+    top_idx = []
+    for idx in ordered_idx:
+        if all(abs(int(idx) - int(selected)) >= min_distance for selected in top_idx):
+            top_idx.append(idx)
+            if len(top_idx) >= k:
+                break
+
     out = [
         {"pos": int(i) + 1,
-         "prob": float(prf_prob[i]),
+         "prob": float(scores[i]),
          "type": int(type_arr[i])}
         for i in top_idx
     ]

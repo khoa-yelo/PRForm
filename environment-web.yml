@@ -1,0 +1,16 @@
+name: prform-web
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.12
+  - numpy
+  - h5py
+  - biopython
+  - bcbio-gff
+  - prokka
+  - pip
+  - pip:
+      - -i https://test.pypi.org/simple/
+      - --extra-index-url https://pypi.org/simple/
+      - prform==0.1.5

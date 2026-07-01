@@ -19,13 +19,28 @@ Thumbs.db
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
+pytest-cache-files-*/
+var/
+prform_runs/
+celerybeat-schedule.*
+*.log
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.vercel/
+frontend/.env.local
+frontend/.env.production
+frontend/*.log
 
 # Jupyter Notebooks
 .ipynb_checkpoints/
 
 # Environment files
 .env
+.env.aws
 .venv
+.venv-web/
 env/
 venv/
 /bin/

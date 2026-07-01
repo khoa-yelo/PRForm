@@ -333,9 +333,11 @@ UI behavior:
    - **Upstream ORF context:** the in-frame ORF that *contains or immediately
      precedes* the shift position. Show its start codon, the amino acids
      translated up to (but not including) the shift position.
-   - **Downstream product after shift:** starting at `pos + shift` (where
-     `shift = -1` or `+1`), translate in the new frame until the next stop
-     codon. Show those amino acids.
+   - **Downstream product after shift:** treat `pos` as the last nucleotide
+     of the upstream 0-frame segment (`end1` in the data-prep GFF slippage
+     convention). The downstream product starts at 1-based `pos + shift + 1`
+     (`pos` for `-1`, `pos + 2` for `+1`), then translates in the new frame
+     until the next stop codon. Show those amino acids.
    - **Concatenated fusion product:** upstream AA + downstream AA, with a
      visual marker (color change or `|`) at the shift junction. This is what
      a wet-lab researcher actually wants to see.

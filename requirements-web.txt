@@ -1,0 +1,14 @@
+fastapi
+uvicorn[standard]
+python-multipart
+sqlalchemy
+psycopg[binary]
+celery[redis]
+redis
+h5py
+numpy
+biopython
+pydantic
+pytest
+httpx
+

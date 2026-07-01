@@ -199,7 +199,7 @@ def generate_prf_products(
         for shift_label, offset in SHIFT_OFFSETS.items():
             if gene.strand == "+":
                 # New reading position after the slip
-                new_pos = slip_0 + offset  # 0-based
+                new_pos = slip_0 + offset + 1  # 0-based; prf_site is the last upstream nt
                 if new_pos < 0 or new_pos >= seq_len:
                     continue
 
@@ -208,7 +208,7 @@ def generate_prf_products(
                 c_term_aa = translate_to_first_stop(downstream_nt, table)
             else:
                 rc_full = str(Seq(seq).reverse_complement())
-                new_pos = (seq_len - prf_site) + offset
+                new_pos = (seq_len - prf_site) + offset + 1
                 if new_pos < 0 or new_pos >= seq_len:
                     continue
                 downstream_nt = rc_full[new_pos:]
