@@ -7,6 +7,7 @@ RUN micromamba install -y -n base -f /app/environment-web.yml && micromamba clea
 RUN micromamba run -n base pip install --no-cache-dir -r /app/requirements-web.txt
 
 COPY --chown=$MAMBA_USER:$MAMBA_USER . /app
+RUN micromamba run -n base pip install --no-cache-dir /app/prform_pkg
 
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH=/app
