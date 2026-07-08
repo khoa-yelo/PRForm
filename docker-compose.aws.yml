@@ -1,7 +1,6 @@
 name: prform
 
 x-prform-common: &prform-common
-  image: prform-web:latest
   build:
     context: .
     dockerfile: Dockerfile
@@ -53,11 +52,10 @@ services:
 
   beat:
     <<: *prform-common
-    command: micromamba run -n base celery -A prform_web.celery_app.celery_app beat --loglevel=INFO --schedule=/app/var/celerybeat/celerybeat-schedule
+    command: micromamba run -n base celery -A prform_web.celery_app.celery_app beat --loglevel=INFO --schedule=/tmp/celerybeat-schedule
     volumes:
       - artifacts-data:/app/var/artifacts
       - temp-data:/app/var/tmp
-      - celerybeat-data:/app/var/celerybeat
 
   postgres:
     image: postgres:16
@@ -88,7 +86,6 @@ services:
 
 volumes:
   artifacts-data:
-  celerybeat-data:
   postgres-data:
   redis-data:
   temp-data:

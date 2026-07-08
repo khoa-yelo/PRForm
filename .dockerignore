@@ -8,9 +8,4 @@ __pycache__/
 .pytest_cache/
 pytest-cache-files-*/
 var/
-frontend/node_modules/
-frontend/.next/
-frontend/out/
-frontend/.vercel/
-frontend/.env.local
-frontend/.env.production
+frontend/

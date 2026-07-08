@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import io
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,12 +32,33 @@ def read_upload_bytes(filename: str, content: bytes, max_upload_bytes: int, *, l
     if len(content) > max_upload_bytes:
         raise ValueError("Upload exceeds the 20 MB raw upload limit.")
     if filename.lower().endswith((".gz", ".gzip")):
-        try:
-            return gzip.decompress(content).decode("utf-8")
-        except Exception as exc:
-            raise ValueError(f"Could not gzip-decompress uploaded {label}.") from exc
+        return read_gzip_upload(content, max_upload_bytes, label=label)
     try:
         return content.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"Uploaded {label} must be valid UTF-8 text or gzip-compressed UTF-8 text.") from exc
+
+
+def read_gzip_upload(content: bytes, max_upload_bytes: int, *, label: str) -> str:
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(content)) as handle:
+            while True:
+                chunk = handle.read(min(1024 * 1024, max_upload_bytes + 1 - total))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_upload_bytes:
+                    raise ValueError(f"Decompressed {label} exceeds the 20 MB raw upload limit.")
+                chunks.append(chunk)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Could not gzip-decompress uploaded {label}.") from exc
+
+    try:
+        return b"".join(chunks).decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError(f"Uploaded {label} must be valid UTF-8 text or gzip-compressed UTF-8 text.") from exc
 

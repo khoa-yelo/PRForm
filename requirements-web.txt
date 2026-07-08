@@ -9,6 +9,3 @@ h5py
 numpy
 biopython
 pydantic
-pytest
-httpx
-

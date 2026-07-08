@@ -13,7 +13,7 @@ from .annotations import apply_annotated_prf_sites, build_six_frame_json, run_pr
 from .celery_app import celery_app
 from .database import SessionLocal
 from .models import Job, JobState, utcnow
-from .prediction import build_results, run_prform, write_results_json
+from .prediction import _write_csv, _write_profiles_h5, build_results, run_prform, write_results_json
 from .settings import get_settings
 from .utils import remove_tree
 
@@ -164,8 +164,6 @@ def process_job(job_id: str) -> None:
         if annotation_gff is not None:
             _set_status(db, job, JobState.running, "using uploaded annotation", 60)
             if job.options.get("submission_mode") == "annotated" and apply_annotated_prf_sites(records, annotation_gff, job.top_k):
-                from prform.cli import _write_csv, _write_profiles_h5
-
                 _write_csv(records, output_dir / "predictions.csv", job.top_k)
                 _write_profiles_h5(records, output_dir / "predictions.h5", job.top_k)
                 LOGGER.info(

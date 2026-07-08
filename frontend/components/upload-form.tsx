@@ -122,14 +122,14 @@ export function UploadForm() {
       form.set(
         "options",
         JSON.stringify({
-          submission_mode: "predict",
+          submission_mode: annotationFile ? "annotated" : "predict",
           run_prokka: annotationFile ? false : runProkka,
           run_six_frame: runSixFrame,
           top_k: topK,
         })
       );
       const response = await apiJson<{ job_id: string }>("/api/jobs", { method: "POST", body: form });
-      router.push(`/jobs?jobId=${encodeURIComponent(response.job_id)}`);
+      router.push(`/jobs/?jobId=${encodeURIComponent(response.job_id)}`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Could not create job.");
       setSubmitting(false);
@@ -137,7 +137,7 @@ export function UploadForm() {
   };
 
   const hasFastaInput = Boolean(file || fastaText.trim());
-  const canSubmit = hasFastaInput;
+  const canSubmit = Boolean(annotationFile || hasFastaInput);
   const canRunProkka = !annotationFile;
 
   return (
@@ -211,7 +211,7 @@ export function UploadForm() {
               <button type="button" className="secondary-button" onClick={clearAnnotationFile}>Clear</button>
             ) : null}
           </div>
-          <p className="helper-text">Uploaded GFF is optional. If present, it is used directly and Prokka is skipped.</p>
+          <p className="helper-text">Uploaded GFF is optional. If present, curated ribosomal-slippage sites are used and Prokka is skipped.</p>
         </section>
 
         <aside className="options-pane">
