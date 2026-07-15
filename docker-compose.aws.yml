@@ -1,9 +1,8 @@
 name: prform
 
 x-prform-common: &prform-common
-  build:
-    context: .
-    dockerfile: Dockerfile
+  image: prform-web:local
+  pull_policy: never
   restart: unless-stopped
   init: true
   environment: &prform-env
@@ -32,6 +31,9 @@ x-prform-common: &prform-common
 services:
   api:
     <<: *prform-common
+    build:
+      context: .
+      dockerfile: Dockerfile
     command: micromamba run -n base uvicorn prform_web.main:app --host 0.0.0.0 --port 8000
     environment:
       <<: *prform-env
