@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from prform._calibrator import PRFormCalibrator, load_bundled_calibrator
-from prform._io import parse_fasta, sequence_to_blocks
+from prform._io import parse_fasta, reverse_complement, sequence_to_blocks
 from prform._model import PRForm_10k
 
 
@@ -53,6 +53,80 @@ def _find_top_k(prf_prob, type_arr, k):
     ]
     while len(out) < k:
         out.append({"pos": -1, "prob": float("nan"), "type": 0})
+    return out
+
+
+def _compute_peaks(cal, fm1, fp1, top_k):
+    """Top-k calibrated PRF peaks + their flank-track values, from per-nt tracks."""
+    prf_prob = cal[1] + cal[2]
+    pred_cls = cal.argmax(axis=0)
+    type_arr = np.array([_TYPE_LABEL[int(c)] for c in pred_cls], dtype=np.int8)
+    top = _find_top_k(prf_prob, type_arr, k=top_k)
+    for t in top:
+        if 0 < t["pos"] <= fm1.size:
+            t["flank_minus1"] = float(fm1[t["pos"] - 1])
+            t["flank_plus1"] = float(fp1[t["pos"] - 1])
+        else:
+            t["flank_minus1"] = float("nan")
+            t["flank_plus1"] = float("nan")
+    return top
+
+
+def _flip_to_forward(rec, top_k):
+    """Mirror a minus-strand record's per-nt tracks back into forward-genome
+    coordinate order, so positions align with the orientation of the input
+    FASTA. Class channels are unchanged (a -1 PRF read on the reverse
+    complement is still a -1 PRF); only position order is reversed, so peaks
+    are recomputed afterwards."""
+    rec["cal_probs_3"] = rec["cal_probs_3"][:, ::-1].copy()
+    rec["flank_minus1"] = rec["flank_minus1"][::-1].copy()
+    rec["flank_plus1"] = rec["flank_plus1"][::-1].copy()
+    rec["top"] = _compute_peaks(
+        rec["cal_probs_3"], rec["flank_minus1"], rec["flank_plus1"], top_k)
+    return rec
+
+
+_STRAND_VIEW_KEYS = ("sequence_prob", "cal_probs_3", "flank_minus1",
+                     "flank_plus1", "top")
+
+
+def _strand_view(rec):
+    """The per-strand payload kept alongside the merged record."""
+    if rec is None:
+        return None
+    return {k: rec[k] for k in _STRAND_VIEW_KEYS}
+
+
+def _merge_strands(fwd_records, rev_records, top_k):
+    """Per record, keep the higher-scoring strand as the record's own values,
+    and attach both orientations under "fwd"/"rev". The reverse pass is always
+    flipped back to forward-genome coordinates, so both views index the input
+    sequence identically. Adds strand / sequence_prob_fwd / sequence_prob_rev."""
+    rev_by_id = {r["accession_id"]: r for r in rev_records}
+    out = []
+    for f in fwd_records:
+        r = rev_by_id.pop(f["accession_id"], None)
+        if r is not None:
+            r = _flip_to_forward(r, top_k)
+        rev_wins = r is not None and r["sequence_prob"] > f["sequence_prob"]
+        merged = dict(r if rev_wins else f)
+        merged["strand"] = "-" if rev_wins else "+"
+        merged["sequence_prob_fwd"] = f["sequence_prob"]
+        merged["sequence_prob_rev"] = (r["sequence_prob"] if r is not None
+                                       else float("nan"))
+        merged["fwd"] = _strand_view(f)
+        merged["rev"] = _strand_view(r)
+        out.append(merged)
+    # Defensive: records that only survived the reverse pass.
+    for r in rev_by_id.values():
+        r = _flip_to_forward(r, top_k)
+        merged = dict(r)
+        merged["strand"] = "-"
+        merged["sequence_prob_fwd"] = float("nan")
+        merged["sequence_prob_rev"] = r["sequence_prob"]
+        merged["fwd"] = None
+        merged["rev"] = _strand_view(r)
+        out.append(merged)
     return out
 
 
@@ -141,18 +215,7 @@ class PRFormPredictor:
             raw_max = float((raw[1] + raw[2]).max())
             seq_prob = self.calibrator.transform_sequence(raw_max)
 
-            prf_prob = cal[1] + cal[2]
-            pred_cls = cal.argmax(axis=0)
-            type_arr = np.array([_TYPE_LABEL[int(c)] for c in pred_cls],
-                                 dtype=np.int8)
-            top = _find_top_k(prf_prob, type_arr, k=top_k)
-            for t in top:
-                if 0 < t["pos"] <= fm1.size:
-                    t["flank_minus1"] = float(fm1[t["pos"] - 1])
-                    t["flank_plus1"] = float(fp1[t["pos"] - 1])
-                else:
-                    t["flank_minus1"] = float("nan")
-                    t["flank_plus1"] = float("nan")
+            top = _compute_peaks(cal, fm1, fp1, top_k)
 
             records.append({
                 "accession_id": rec_id,
@@ -165,17 +228,7 @@ class PRFormPredictor:
             })
         return records
 
-    def predict_sequences(self, sequences, top_k=3):
-        """
-        Parameters
-        ----------
-        sequences : iterable of (record_id, sequence_str)
-        top_k : int
-
-        Returns
-        -------
-        list of dicts (one per record)
-        """
+    def _score_one_strand(self, sequences, top_k):
         blocks = []
         for rec_id, seq in sequences:
             blocks.extend(sequence_to_blocks(
@@ -186,5 +239,45 @@ class PRFormPredictor:
         probs_3 = self._infer_blocks(blocks)
         return self._aggregate_record(blocks, probs_3, top_k)
 
-    def predict_fasta(self, path, top_k=3):
-        return self.predict_sequences(parse_fasta(path), top_k=top_k)
+    def predict_sequences(self, sequences, top_k=3, both_strands=False):
+        """
+        Parameters
+        ----------
+        sequences : iterable of (record_id, sequence_str)
+        top_k : int
+        both_strands : bool
+            Score each record on the forward strand and on its reverse
+            complement, keeping the higher-scoring strand per record. PRForm
+            is a directional detector, so a PRF encoded on the minus strand of
+            the input is only visible on the reverse-complement pass. Doubles
+            inference cost.
+
+        Returns
+        -------
+        list of dicts (one per record). Every record carries "strand",
+        "sequence_prob_fwd" and "sequence_prob_rev"; without both_strands
+        these are "+", the forward probability, and NaN. The record's own
+        tracks and peaks are the winning strand's. With both_strands, "fwd"
+        and "rev" additionally hold each orientation's own sequence_prob /
+        cal_probs_3 / flank tracks / top peaks, both in forward-genome
+        coordinates.
+        """
+        sequences = list(sequences)
+        fwd = self._score_one_strand(sequences, top_k)
+        if not both_strands:
+            for r in fwd:
+                r["strand"] = "+"
+                r["sequence_prob_fwd"] = r["sequence_prob"]
+                r["sequence_prob_rev"] = float("nan")
+                r["fwd"] = None
+                r["rev"] = None
+            return fwd
+        rev = self._score_one_strand(
+            [(rec_id, reverse_complement(seq)) for rec_id, seq in sequences],
+            top_k,
+        )
+        return _merge_strands(fwd, rev, top_k)
+
+    def predict_fasta(self, path, top_k=3, both_strands=False):
+        return self.predict_sequences(parse_fasta(path), top_k=top_k,
+                                      both_strands=both_strands)

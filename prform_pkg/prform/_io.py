@@ -14,6 +14,14 @@ import numpy as np
 _NT_MAP = {"A": 0, "C": 1, "G": 2, "T": 3, "U": 3,
            "a": 0, "c": 1, "g": 2, "t": 3, "u": 3}
 
+# IUPAC complements. Unrecognised characters pass through untranslated;
+# one_hot() encodes them as all-zero rows either way, which is the same
+# treatment they get on the forward strand.
+_COMPLEMENT = str.maketrans(
+    "ACGTUacgtuRYSWKMBDHVNryswkmbdhvn",
+    "TGCAAtgcaaYRSWMKVHDBNyrswmkvhdbn",
+)
+
 
 def parse_fasta(path):
     """Yield (record_id, sequence) pairs from a FASTA file. Forward strand."""
@@ -33,6 +41,11 @@ def parse_fasta(path):
                 parts.append(line)
     if seq_id is not None:
         yield seq_id, "".join(parts)
+
+
+def reverse_complement(seq):
+    """Reverse complement of a DNA/RNA sequence (U complements to A)."""
+    return seq.translate(_COMPLEMENT)[::-1]
 
 
 def one_hot(seq):

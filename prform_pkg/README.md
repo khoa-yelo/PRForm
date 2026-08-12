@@ -42,10 +42,9 @@ isn't on your `PATH`.)
 
 Writes two files into `results/`:
 
-- `predictions.csv` — one row per FASTA record: calibrated `sequence_prob`,
-  plus the top-k predicted peak positions with their frameshift type
-  (-1 PRF, +1 PRF, or no frameshift detected),
-  calibrated PRF probability, and flank-tolerant probabilities.
+- `predictions.csv` — one row per FASTA record: the top-k predicted peak
+  positions with their calibrated PRF probability and frameshift type
+  (-1 PRF, +1 PRF, or no frameshift detected).
 - `predictions.h5` — full per-nucleotide calibrated probability tracks.
 
 `predictions.h5` layout:
@@ -54,20 +53,19 @@ Writes two files into `results/`:
 records/
     accession_id     (R,) str
     length           (R,) int
-    sequence_prob    (R,) float32
-    top{k}_pos       (R,) int      # k = 1..top_k
+    top{k}_pos       (R,) int      # k = 1..top_k, 1-based; -1 if no peak
     top{k}_prob      (R,) float32
     top{k}_type      (R,) int8     # -1 PRF, +1 PRF, or 0 = no frameshift detected
-    top{k}_flank_minus1  (R,) float32
-    top{k}_flank_plus1   (R,) float32
 per_nucleotide/
     {accession_id}/                # one group per FASTA record
         no_PRF_prob      (L,) float32
         minus1_PRF_prob  (L,) float32
         plus1_PRF_prob   (L,) float32
-        flank_minus1     (L,) float32
-        flank_plus1      (L,) float32
 ```
+
+With `--both-strands` each orientation gets its own block — `fwd_`/`rev_`
+column and dataset prefixes, and `fwd`/`rev` per-nucleotide subgroups — see
+[Scoring both strands](#scoring-both-strands).
 
 Read a record's per-nucleotide tracks in Python:
 
@@ -80,6 +78,43 @@ with h5py.File("results/predictions.h5") as f:
         plus1  = g["plus1_PRF_prob"][:]
         prf_track = minus1 + plus1
 ```
+
+## Scoring both strands
+
+PRForm is a **directional** detector: it only sees a frameshift in the
+orientation it is given. A PRF encoded on the minus strand of your input is
+invisible on a forward-only pass. Pass `--both-strands` to score each record in
+both orientations:
+
+```bash
+prform predict genomes.fasta --outdir results/ --both-strands
+```
+
+**Both orientations are reported.** The peaks and tracks are duplicated into a
+forward block and a reverse block:
+
+```
+predictions.csv
+    accession_id, length,
+    fwd_top{k}_pos, fwd_top{k}_prob, fwd_top{k}_type,
+    rev_top{k}_pos, rev_top{k}_prob, rev_top{k}_type
+
+predictions.h5
+    records/                       # same fwd_/rev_ prefixes as the CSV
+        accession_id, length,
+        fwd_top{k}_{pos,prob,type}, rev_top{k}_{pos,prob,type}
+    per_nucleotide/
+        {accession_id}/
+            fwd/  no_PRF_prob, minus1_PRF_prob, plus1_PRF_prob   (L,) each
+            rev/  no_PRF_prob, minus1_PRF_prob, plus1_PRF_prob   (L,) each
+```
+
+The reverse block is mirrored back into **forward-genome coordinates**, so both
+blocks index the same nucleotide: `fwd_top1_pos`, `rev_top1_pos` and index `i`
+of either track all refer to position `i+1` of the sequence as you supplied it.
+Class channels are *not* swapped — a -1 PRF read on the reverse complement
+stays in `minus1_PRF_prob`, because the shift direction is defined relative to
+the strand being read.
 
 ## Test the install
 
@@ -111,7 +146,7 @@ prform predict prform_examples/plus1_PRF/influenza_pax.fasta \
 prform predict prform_examples/minus1_PRF/coronavirus_khosta2.fasta \
     --outdir prform_test/minus1
 
-# no PRF: sequence_prob should stay low
+# no PRF: no frameshift should be called
 prform predict prform_examples/no_PRF/nanovirus.fasta \
     --outdir prform_test/no_prf
 
@@ -127,7 +162,7 @@ Expected behavior:
 | `plus1_PRF/influenza_pax.fasta`        | +1 PRF @ pos 582   | `top1_pos` within a few nt of 582,  `top1_type == 1` |
 | `minus1_PRF/coronavirus_khosta2.fasta` | -1 PRF @ pos 13248 | `top1_pos` near 13248,              `top1_type == -1` |
 | `minus1_PRF/phage_tyson.fasta`         | -1 PRF @ pos 10279 | `top1_pos` near 10279,              `top1_type == -1` |
-| `no_PRF/*.fasta`                       | none               | `sequence_prob` close to 0 |
+| `no_PRF/*.fasta`                       | none               | `top1_type == 0` (no frameshift called) |
 
 Each labeled-positive FASTA header carries the labeled site for easy comparison.
 
@@ -140,11 +175,17 @@ predictor = PRFormPredictor()                      # loads bundled weights
 results = predictor.predict_fasta("input.fasta")   # list of dicts
 # or
 results = predictor.predict_sequences([("rec1", "ACGT" * 1000)])
+# score both orientations, keep the better strand per record
+results = predictor.predict_fasta("input.fasta", both_strands=True)
 ```
 
-Each result entry has `accession_id`, `length`, `sequence_prob`,
-`cal_probs_3` (3, L), `flank_minus1` (L,), `flank_plus1` (L,), and a
-`top` list of peak summaries.
+Each result entry has `accession_id`, `length`, `cal_probs_3` (3, L), and a
+`top` list of peak summaries — all from the winning strand. The API also
+keeps the values the output files omit: `sequence_prob`, `sequence_prob_fwd`,
+`sequence_prob_rev`, and the flank-tolerant tracks `flank_minus1` (L,) /
+`flank_plus1` (L,). With `both_strands=True`, `rec["fwd"]` and `rec["rev"]`
+each hold that orientation's own `sequence_prob`, `cal_probs_3`, flank tracks
+and `top` peaks.
 
 ## Hardware
 
