@@ -11,7 +11,7 @@ source:
   # Hash of dist/prform-0.2.0.tar.gz as built by `python -m build`. Upload that
   # exact file to PyPI — a rebuilt sdist hashes differently. Re-verify after
   # upload with: sha256sum dist/prform-0.2.0.tar.gz
-  sha256: aa27590d3868c59b00b1129905980d9cf79c8e3c457205fa251a006cd8144a6f
+  sha256: 686622d046ba60ce2f0c297963a80d56e167dea8adb80cb459bc767937d1b700
 
 build:
   number: 0

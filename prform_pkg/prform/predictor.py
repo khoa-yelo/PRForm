@@ -56,20 +56,12 @@ def _find_top_k(prf_prob, type_arr, k):
     return out
 
 
-def _compute_peaks(cal, fm1, fp1, top_k):
-    """Top-k calibrated PRF peaks + their flank-track values, from per-nt tracks."""
+def _compute_peaks(cal, top_k):
+    """Top-k calibrated PRF peaks from the per-nucleotide tracks."""
     prf_prob = cal[1] + cal[2]
     pred_cls = cal.argmax(axis=0)
     type_arr = np.array([_TYPE_LABEL[int(c)] for c in pred_cls], dtype=np.int8)
-    top = _find_top_k(prf_prob, type_arr, k=top_k)
-    for t in top:
-        if 0 < t["pos"] <= fm1.size:
-            t["flank_minus1"] = float(fm1[t["pos"] - 1])
-            t["flank_plus1"] = float(fp1[t["pos"] - 1])
-        else:
-            t["flank_minus1"] = float("nan")
-            t["flank_plus1"] = float("nan")
-    return top
+    return _find_top_k(prf_prob, type_arr, k=top_k)
 
 
 def _flip_to_forward(rec, top_k):
@@ -79,15 +71,13 @@ def _flip_to_forward(rec, top_k):
     complement is still a -1 PRF); only position order is reversed, so peaks
     are recomputed afterwards."""
     rec["cal_probs_3"] = rec["cal_probs_3"][:, ::-1].copy()
-    rec["flank_minus1"] = rec["flank_minus1"][::-1].copy()
-    rec["flank_plus1"] = rec["flank_plus1"][::-1].copy()
-    rec["top"] = _compute_peaks(
-        rec["cal_probs_3"], rec["flank_minus1"], rec["flank_plus1"], top_k)
+    rec["top"] = _compute_peaks(rec["cal_probs_3"], top_k)
     return rec
 
 
-_STRAND_VIEW_KEYS = ("sequence_prob", "cal_probs_3", "flank_minus1",
-                     "flank_plus1", "top")
+# _seq_prob is internal: it selects the winning strand, then is dropped before
+# the records are returned.
+_STRAND_VIEW_KEYS = ("_seq_prob", "cal_probs_3", "top")
 
 
 def _strand_view(rec):
@@ -101,19 +91,16 @@ def _merge_strands(fwd_records, rev_records, top_k):
     """Per record, keep the higher-scoring strand as the record's own values,
     and attach both orientations under "fwd"/"rev". The reverse pass is always
     flipped back to forward-genome coordinates, so both views index the input
-    sequence identically. Adds strand / sequence_prob_fwd / sequence_prob_rev."""
+    sequence identically. Adds the strand field."""
     rev_by_id = {r["accession_id"]: r for r in rev_records}
     out = []
     for f in fwd_records:
         r = rev_by_id.pop(f["accession_id"], None)
         if r is not None:
             r = _flip_to_forward(r, top_k)
-        rev_wins = r is not None and r["sequence_prob"] > f["sequence_prob"]
+        rev_wins = r is not None and r["_seq_prob"] > f["_seq_prob"]
         merged = dict(r if rev_wins else f)
         merged["strand"] = "-" if rev_wins else "+"
-        merged["sequence_prob_fwd"] = f["sequence_prob"]
-        merged["sequence_prob_rev"] = (r["sequence_prob"] if r is not None
-                                       else float("nan"))
         merged["fwd"] = _strand_view(f)
         merged["rev"] = _strand_view(r)
         out.append(merged)
@@ -122,8 +109,6 @@ def _merge_strands(fwd_records, rev_records, top_k):
         r = _flip_to_forward(r, top_k)
         merged = dict(r)
         merged["strand"] = "-"
-        merged["sequence_prob_fwd"] = float("nan")
-        merged["sequence_prob_rev"] = r["sequence_prob"]
         merged["fwd"] = None
         merged["rev"] = _strand_view(r)
         out.append(merged)
@@ -207,24 +192,18 @@ class PRFormPredictor:
                 continue
             raw = np.concatenate(raw_parts, axis=1).astype(np.float32)
 
-            cal_out = self.calibrator.predict(raw)
-            cal = cal_out["probs_3"]
-            fm1 = cal_out["probs_minus1_flank"]
-            fp1 = cal_out["probs_plus1_flank"]
+            cal = self.calibrator.predict(raw)["probs_3"]
 
             raw_max = float((raw[1] + raw[2]).max())
             seq_prob = self.calibrator.transform_sequence(raw_max)
-
-            top = _compute_peaks(cal, fm1, fp1, top_k)
 
             records.append({
                 "accession_id": rec_id,
                 "length": int(raw.shape[1]),
                 "cal_probs_3": cal,
-                "flank_minus1": fm1,
-                "flank_plus1": fp1,
-                "sequence_prob": float(seq_prob),
-                "top": top,
+                "top": _compute_peaks(cal, top_k),
+                # Internal: picks the winning strand, dropped before returning.
+                "_seq_prob": float(seq_prob),
             })
         return records
 
@@ -254,29 +233,32 @@ class PRFormPredictor:
 
         Returns
         -------
-        list of dicts (one per record). Every record carries "strand",
-        "sequence_prob_fwd" and "sequence_prob_rev"; without both_strands
-        these are "+", the forward probability, and NaN. The record's own
-        tracks and peaks are the winning strand's. With both_strands, "fwd"
-        and "rev" additionally hold each orientation's own sequence_prob /
-        cal_probs_3 / flank tracks / top peaks, both in forward-genome
-        coordinates.
+        list of dicts (one per record), each with "accession_id", "length",
+        "strand", "cal_probs_3" (3, L) and a "top" list of peaks - the winning
+        strand's. With both_strands, "fwd" and "rev" additionally hold each
+        orientation's own cal_probs_3 / top, both in forward-genome
+        coordinates; without it they are None.
         """
         sequences = list(sequences)
         fwd = self._score_one_strand(sequences, top_k)
         if not both_strands:
             for r in fwd:
                 r["strand"] = "+"
-                r["sequence_prob_fwd"] = r["sequence_prob"]
-                r["sequence_prob_rev"] = float("nan")
                 r["fwd"] = None
                 r["rev"] = None
-            return fwd
-        rev = self._score_one_strand(
-            [(rec_id, reverse_complement(seq)) for rec_id, seq in sequences],
-            top_k,
-        )
-        return _merge_strands(fwd, rev, top_k)
+            records = fwd
+        else:
+            rev = self._score_one_strand(
+                [(rec_id, reverse_complement(seq)) for rec_id, seq in sequences],
+                top_k,
+            )
+            records = _merge_strands(fwd, rev, top_k)
+        for r in records:
+            r.pop("_seq_prob", None)
+            for view in (r.get("fwd"), r.get("rev")):
+                if view is not None:
+                    view.pop("_seq_prob", None)
+        return records
 
     def predict_fasta(self, path, top_k=3, both_strands=False):
         return self.predict_sequences(parse_fasta(path), top_k=top_k,

@@ -122,14 +122,14 @@ predictor = PRFormPredictor()                          # auto-detect device, bun
 records = predictor.predict_fasta("input.fasta", top_k=3)
 
 for r in records:
-    print(r["accession_id"], f"{r['sequence_prob']:.3f}")
+    print(r["accession_id"], r["strand"])
     for t in r["top"]:
         print("  pos=", t["pos"], "type=", t["type"], "prob=", t["prob"])
 ```
 
-The API keeps values the output files omit — `sequence_prob` (the calibrated
-sequence-level probability that the record contains *any* PRF site) and the
-flank-tolerant `flank_minus1` / `flank_plus1` tracks.
+Each entry has `accession_id`, `length`, `strand`, `cal_probs_3` (3, L) and
+`top`. With `both_strands=True`, `r["fwd"]` and `r["rev"]` hold each
+orientation's own `cal_probs_3` and `top`.
 
 ## Hardware
 

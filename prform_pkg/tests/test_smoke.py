@@ -116,13 +116,11 @@ def test_predict_both_strands():
         for f, b in zip(fwd, both):
             assert b["accession_id"] == f["accession_id"]
             assert b["strand"] in ("+", "-")
-            # Forward-strand score is preserved and the winner is the max.
-            assert b["sequence_prob_fwd"] == f["sequence_prob"]
-            assert b["sequence_prob"] >= f["sequence_prob"]
-            assert b["sequence_prob"] == max(b["sequence_prob_fwd"],
-                                             b["sequence_prob_rev"])
-            # Tracks stay in forward-genome coordinates either way.
+            # Both orientations are returned, in forward-genome coordinates.
             assert b["cal_probs_3"].shape == (3, 400)
+            for view in (b["fwd"], b["rev"]):
+                assert set(view) == {"cal_probs_3", "top"}
+                assert view["cal_probs_3"].shape == (3, 400)
             for t in b["top"]:
                 assert 1 <= t["pos"] <= 400 or t["pos"] == -1
 
@@ -137,15 +135,16 @@ def test_predict_fasta_smoke():
 
         assert len(records) == 2
         for r in records:
+            # The API surface is exactly these keys - no sequence-level
+            # probability, no flank tracks, no internal scratch fields.
+            assert set(r) == {"accession_id", "length", "cal_probs_3", "top",
+                              "strand", "fwd", "rev"}
             assert r["length"] == 400
             assert r["cal_probs_3"].shape == (3, 400)
-            assert r["flank_minus1"].shape == (400,)
-            assert r["flank_plus1"].shape == (400,)
-            assert 0.0 <= r["sequence_prob"] <= 1.0
             assert r["strand"] == "+"
-            assert r["sequence_prob_fwd"] == r["sequence_prob"]
-            assert np.isnan(r["sequence_prob_rev"])
+            assert r["fwd"] is None and r["rev"] is None
             assert len(r["top"]) == 3
             for t in r["top"]:
+                assert set(t) == {"pos", "prob", "type"}
                 assert t["type"] in (-1, 0, 1)
                 assert 1 <= t["pos"] <= 400 or t["pos"] == -1

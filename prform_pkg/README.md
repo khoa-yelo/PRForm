@@ -179,13 +179,11 @@ results = predictor.predict_sequences([("rec1", "ACGT" * 1000)])
 results = predictor.predict_fasta("input.fasta", both_strands=True)
 ```
 
-Each result entry has `accession_id`, `length`, `cal_probs_3` (3, L), and a
-`top` list of peak summaries — all from the winning strand. The API also
-keeps the values the output files omit: `sequence_prob`, `sequence_prob_fwd`,
-`sequence_prob_rev`, and the flank-tolerant tracks `flank_minus1` (L,) /
-`flank_plus1` (L,). With `both_strands=True`, `rec["fwd"]` and `rec["rev"]`
-each hold that orientation's own `sequence_prob`, `cal_probs_3`, flank tracks
-and `top` peaks.
+Each result entry has `accession_id`, `length`, `strand`, `cal_probs_3`
+(3, L) and a `top` list of peak summaries (`pos`, `prob`, `type`) — all from
+the winning strand. With `both_strands=True`, `rec["fwd"]` and `rec["rev"]`
+each hold that orientation's own `cal_probs_3` and `top`, both in
+forward-genome coordinates; otherwise they are `None`.
 
 ## Hardware
 
