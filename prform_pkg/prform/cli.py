@@ -263,7 +263,7 @@ def _cmd_download_examples(args, log):
         shutil.copytree(src_path, dest)
 
     n = sum(len(fs) for _, _, fs in os.walk(dest))
-    log.info("Copied %d example FASTAs to %s", n, dest)
+    log.info("Copied %d example files to %s", n, dest)
 
 
 def main(argv=None):
