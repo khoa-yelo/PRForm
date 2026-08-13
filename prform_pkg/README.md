@@ -17,10 +17,11 @@ From PyPI:
 pip install prform
 ```
 
-From bioconda:
+From bioconda (**work in progress** — recipe submitted, not yet on the
+channel; use pip until it lands):
 
 ```bash
-conda install -c bioconda prform
+conda install -c conda-forge -c bioconda prform
 ```
 
 From source (development):
@@ -179,11 +180,21 @@ results = predictor.predict_sequences([("rec1", "ACGT" * 1000)])
 results = predictor.predict_fasta("input.fasta", both_strands=True)
 ```
 
-Each result entry has `accession_id`, `length`, `strand`, `cal_probs_3`
-(3, L) and a `top` list of peak summaries (`pos`, `prob`, `type`) — all from
-the winning strand. With `both_strands=True`, `rec["fwd"]` and `rec["rev"]`
-each hold that orientation's own `cal_probs_3` and `top`, both in
-forward-genome coordinates; otherwise they are `None`.
+Each result entry is:
+
+| key | type | meaning |
+| --- | --- | --- |
+| `accession_id` | str | FASTA record id |
+| `length` | int | sequence length in nt |
+| `strand` | str | `+`, or `-` when the reverse complement scored higher |
+| `no_PRF_prob` | (L,) float32 | calibrated per-nucleotide class |
+| `minus1_PRF_prob` | (L,) float32 | probabilities; the three sum |
+| `plus1_PRF_prob` | (L,) float32 | to 1 at each position |
+| `top` | list | `{pos, prob, type}` per peak, `pos` 1-based |
+| `fwd`, `rev` | dict or None | each orientation's own tracks + `top` |
+
+Track names match `predictions.h5`, and everything is in forward-genome
+coordinates. `fwd`/`rev` are populated only with `both_strands=True`.
 
 ## Hardware
 

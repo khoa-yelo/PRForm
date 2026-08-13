@@ -22,10 +22,11 @@ From PyPI:
 pip install prform
 ```
 
-From bioconda:
+From bioconda (**work in progress** — the recipe is submitted but not yet on
+the channel; use pip for now):
 
 ```bash
-conda install -c bioconda prform
+conda install -c conda-forge -c bioconda prform
 ```
 
 From source:
@@ -127,9 +128,11 @@ for r in records:
         print("  pos=", t["pos"], "type=", t["type"], "prob=", t["prob"])
 ```
 
-Each entry has `accession_id`, `length`, `strand`, `cal_probs_3` (3, L) and
-`top`. With `both_strands=True`, `r["fwd"]` and `r["rev"]` hold each
-orientation's own `cal_probs_3` and `top`.
+Each entry has `accession_id`, `length`, `strand`, the three per-nucleotide
+tracks `no_PRF_prob` / `minus1_PRF_prob` / `plus1_PRF_prob` (each `(L,)`
+float32, named as in `predictions.h5`), and `top` — a list of
+`{pos, prob, type}`. With `both_strands=True`, `r["fwd"]` and `r["rev"]` hold
+each orientation's own tracks and `top`.
 
 ## Hardware
 

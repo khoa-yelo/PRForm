@@ -133,10 +133,13 @@ def _csv_row(rec, top_k, both_strands):
     return row
 
 
-def _write_tracks(g, cal):
-    g.create_dataset("no_PRF_prob",     data=cal[0].astype(np.float32))
-    g.create_dataset("minus1_PRF_prob", data=cal[1].astype(np.float32))
-    g.create_dataset("plus1_PRF_prob",  data=cal[2].astype(np.float32))
+_TRACK_NAMES = ("no_PRF_prob", "minus1_PRF_prob", "plus1_PRF_prob")
+
+
+def _write_tracks(g, src):
+    """Copy the per-nucleotide tracks out of a record (or a fwd/rev view)."""
+    for name in _TRACK_NAMES:
+        g.create_dataset(name, data=src[name].astype(np.float32))
 
 
 def _write_record_per_nucleotide(pg, rec, both_strands):
@@ -144,11 +147,11 @@ def _write_record_per_nucleotide(pg, rec, both_strands):
     "fwd" and "rev" subgroups, both already in forward-genome coordinates."""
     g = pg.create_group(rec["accession_id"])
     if not both_strands:
-        _write_tracks(g, rec["cal_probs_3"])
+        _write_tracks(g, rec)
         return
     for name, view in (("fwd", rec["fwd"]), ("rev", rec["rev"])):
         if view is not None:
-            _write_tracks(g.create_group(name), view["cal_probs_3"])
+            _write_tracks(g.create_group(name), view)
 
 
 def _write_records_group(h5f, summary, top_k, both_strands):

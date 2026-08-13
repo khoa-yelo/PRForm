@@ -117,10 +117,10 @@ def test_predict_both_strands():
             assert b["accession_id"] == f["accession_id"]
             assert b["strand"] in ("+", "-")
             # Both orientations are returned, in forward-genome coordinates.
-            assert b["cal_probs_3"].shape == (3, 400)
             for view in (b["fwd"], b["rev"]):
-                assert set(view) == {"cal_probs_3", "top"}
-                assert view["cal_probs_3"].shape == (3, 400)
+                assert set(view) == {"top", "no_PRF_prob", "minus1_PRF_prob",
+                                     "plus1_PRF_prob"}
+                assert view["minus1_PRF_prob"].shape == (400,)
             for t in b["top"]:
                 assert 1 <= t["pos"] <= 400 or t["pos"] == -1
 
@@ -137,10 +137,15 @@ def test_predict_fasta_smoke():
         for r in records:
             # The API surface is exactly these keys - no sequence-level
             # probability, no flank tracks, no internal scratch fields.
-            assert set(r) == {"accession_id", "length", "cal_probs_3", "top",
-                              "strand", "fwd", "rev"}
+            assert set(r) == {"accession_id", "length", "top", "strand",
+                              "fwd", "rev", "no_PRF_prob", "minus1_PRF_prob",
+                              "plus1_PRF_prob"}
             assert r["length"] == 400
-            assert r["cal_probs_3"].shape == (3, 400)
+            for name in ("no_PRF_prob", "minus1_PRF_prob", "plus1_PRF_prob"):
+                assert r[name].shape == (400,)
+            # The three classes are a normalised distribution per position.
+            total = r["no_PRF_prob"] + r["minus1_PRF_prob"] + r["plus1_PRF_prob"]
+            assert np.allclose(total, 1.0, atol=1e-5)
             assert r["strand"] == "+"
             assert r["fwd"] is None and r["rev"] is None
             assert len(r["top"]) == 3

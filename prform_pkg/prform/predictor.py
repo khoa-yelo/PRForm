@@ -70,14 +70,29 @@ def _flip_to_forward(rec, top_k):
     FASTA. Class channels are unchanged (a -1 PRF read on the reverse
     complement is still a -1 PRF); only position order is reversed, so peaks
     are recomputed afterwards."""
-    rec["cal_probs_3"] = rec["cal_probs_3"][:, ::-1].copy()
-    rec["top"] = _compute_peaks(rec["cal_probs_3"], top_k)
+    rec["_cal"] = rec["_cal"][:, ::-1].copy()
+    rec["top"] = _compute_peaks(rec["_cal"], top_k)
     return rec
 
 
-# _seq_prob is internal: it selects the winning strand, then is dropped before
-# the records are returned.
-_STRAND_VIEW_KEYS = ("_seq_prob", "cal_probs_3", "top")
+# Per-nucleotide track names, shared with the HDF5 output so the Python API and
+# predictions.h5 use one vocabulary. Row i of the internal (3, L) array is
+# _TRACK_NAMES[i].
+_TRACK_NAMES = ("no_PRF_prob", "minus1_PRF_prob", "plus1_PRF_prob")
+
+# _cal (the raw (3, L) array) and _seq_prob are internal: they drive peak
+# finding and strand selection, then are replaced/dropped before returning.
+_STRAND_VIEW_KEYS = ("_seq_prob", "_cal", "top")
+
+
+def _expose_tracks(d):
+    """Replace the internal (3, L) array with one named (L,) track per class,
+    and drop the internal strand-selection score."""
+    cal = d.pop("_cal")
+    d.pop("_seq_prob", None)
+    for i, name in enumerate(_TRACK_NAMES):
+        d[name] = cal[i]
+    return d
 
 
 def _strand_view(rec):
@@ -200,9 +215,9 @@ class PRFormPredictor:
             records.append({
                 "accession_id": rec_id,
                 "length": int(raw.shape[1]),
-                "cal_probs_3": cal,
                 "top": _compute_peaks(cal, top_k),
-                # Internal: picks the winning strand, dropped before returning.
+                # Internal, see _TRACK_NAMES / _STRAND_VIEW_KEYS.
+                "_cal": cal,
                 "_seq_prob": float(seq_prob),
             })
         return records
@@ -233,11 +248,21 @@ class PRFormPredictor:
 
         Returns
         -------
-        list of dicts (one per record), each with "accession_id", "length",
-        "strand", "cal_probs_3" (3, L) and a "top" list of peaks - the winning
-        strand's. With both_strands, "fwd" and "rev" additionally hold each
-        orientation's own cal_probs_3 / top, both in forward-genome
-        coordinates; without it they are None.
+        list of dicts, one per record:
+
+            accession_id     str
+            length           int   sequence length in nt
+            strand           str   '+', or '-' when the reverse complement
+                                   scored higher under both_strands
+            no_PRF_prob      (L,) float32   calibrated per-nucleotide
+            minus1_PRF_prob  (L,) float32   class probabilities, summing
+            plus1_PRF_prob   (L,) float32   to 1 at each position
+            top              list of {pos (1-based), prob, type (-1/0/+1)}
+            fwd, rev         each orientation's own tracks + top, or None
+                             without both_strands
+
+        Everything is from the winning strand and in forward-genome
+        coordinates. The track names match predictions.h5.
         """
         sequences = list(sequences)
         fwd = self._score_one_strand(sequences, top_k)
@@ -254,10 +279,10 @@ class PRFormPredictor:
             )
             records = _merge_strands(fwd, rev, top_k)
         for r in records:
-            r.pop("_seq_prob", None)
+            _expose_tracks(r)
             for view in (r.get("fwd"), r.get("rev")):
                 if view is not None:
-                    view.pop("_seq_prob", None)
+                    _expose_tracks(view)
         return records
 
     def predict_fasta(self, path, top_k=3, both_strands=False):

@@ -10,5 +10,5 @@ def examples_dir():
     return files("prform") / "_data" / "examples"
 
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 __all__ = ["PRFormPredictor", "examples_dir", "__version__"]
