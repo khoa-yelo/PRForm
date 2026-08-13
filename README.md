@@ -45,6 +45,9 @@ prform download-examples ./prform_examples
 # 2. run a prediction (positive: should peak near the labeled site)
 prform predict prform_examples/plus1_PRF/influenza_pax.fasta \
     --outdir prform_test/plus1
+
+# 3. unknown coding strand? score both orientations
+prform predict contigs.fasta --outdir prform_test/contigs --both-strands
 ```
 
 ## Output
@@ -63,15 +66,15 @@ results/
 | --- | --- |
 | `accession_id` | FASTA record id (the first whitespace-separated token of the header) |
 | `length` | sequence length in nt |
-| `sequence_prob` | calibrated **sequence-level** probability that the record contains *any* PRF site. Comes directly from the calibrator's isotonic regressor on `max(P(-1) + P(+1))` along the sequence — no extra thresholding |
-| `top{k}_pos` | 1-indexed nt position of the k-th highest predicted peak (k = 1 … `--top-k`, default 3) |
+| `top{k}_pos` | 1-indexed nt position of the k-th highest predicted peak (k = 1 … `--top-k`, default 3); `-1` if no peak |
 | `top{k}_prob` | calibrated PRF probability at that peak |
 | `top{k}_type` | predicted frameshift class at that peak: `-1` (-1 PRF), `+1` (+1 PRF), or `0` (no frameshift detected) |
-| `top{k}_flank_minus1` | flank-tolerant -1-frame signal at that peak (calibrated probability that *any* true -1 site exists within ±k nt) |
-| `top{k}_flank_plus1` | flank-tolerant +1-frame signal at that peak |
 
-A practical reading: `sequence_prob` answers *"is there a PRF in this
-sequence?"*; `top1_pos` and `top1_type` answer *"where, and which kind?"*.
+A practical reading: `top1_type` answers *"is there a PRF, and which kind?"*;
+`top1_pos` answers *"where?"*.
+
+With `--both-strands` the `top{k}_*` columns are duplicated into `fwd_`- and
+`rev_`-prefixed blocks so both orientations are reported. See [prform_pkg/README.md](prform_pkg/README.md#scoring-both-strands).
 
 
 ### `predictions.h5` — full per-nucleotide tracks
@@ -80,25 +83,23 @@ sequence?"*; `top1_pos` and `top1_type` answer *"where, and which kind?"*.
 records/                              # per-record summary scalars (R = number of records)
     accession_id     (R,) str
     length           (R,) int
-    sequence_prob    (R,) float32     # same value as the CSV column
     top{k}_pos       (R,) int
     top{k}_prob      (R,) float32
     top{k}_type      (R,) int8        # -1, 0, or +1
-    top{k}_flank_minus1  (R,) float32
-    top{k}_flank_plus1   (R,) float32
 per_nucleotide/                       # one group per FASTA record
     {accession_id}/                   # L = length of that record
         no_PRF_prob      (L,) float32
         minus1_PRF_prob  (L,) float32
         plus1_PRF_prob   (L,) float32
-        flank_minus1     (L,) float32
-        flank_plus1      (L,) float32
 ```
 
 The three `*_PRF_prob` arrays are the calibrated 3-class probabilities at
-every nucleotide. The two `flank_*` arrays
-are flank-tolerant max-pooled signals (window ±3 nt) — useful when the
-slippery site is known approximately but not to single-nt precision.
+every nucleotide.
+
+With `--both-strands`, `records/` gains the same `fwd_`/`rev_` prefixes as the
+CSV, and each record's tracks split into `fwd/` and `rev/` subgroups — both
+mirrored into forward-genome coordinates, so index `i` means position `i+1` of
+your input either way.
 
 Read a record's tracks in Python:
 
@@ -125,6 +126,10 @@ for r in records:
     for t in r["top"]:
         print("  pos=", t["pos"], "type=", t["type"], "prob=", t["prob"])
 ```
+
+The API keeps values the output files omit — `sequence_prob` (the calibrated
+sequence-level probability that the record contains *any* PRF site) and the
+flank-tolerant `flank_minus1` / `flank_plus1` tracks.
 
 ## Hardware
 

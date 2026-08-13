@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prform"
-version = "0.1.5"
+version = "0.2.0"
 description = "Predict programmed ribosomal frameshift (PRF) sites in RNA sequences."
 readme = "README.md"
 license = { text = "MIT" }
@@ -47,3 +47,9 @@ include = ["prform*"]
 
 [tool.setuptools.package-data]
 prform = ["_data/*", "_data/examples/**/*"]
+
+# _data/legacy/ holds the superseded 0.1.x model + calibrator. Kept in the
+# repo so past results stay reproducible; excluded from the distribution so
+# the wheel does not carry two checkpoints.
+[tool.setuptools.exclude-package-data]
+prform = ["_data/legacy/*"]
