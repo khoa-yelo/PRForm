@@ -68,8 +68,13 @@ results/
 | `accession_id` | FASTA record id (the first whitespace-separated token of the header) |
 | `length` | sequence length in nt |
 | `top{k}_pos` | 1-indexed nt position of the k-th highest predicted peak (k = 1 … `--top-k`, default 3); `-1` if no peak |
-| `top{k}_prob` | calibrated PRF probability at that peak |
+| `top{k}_minus1_PRF_prob` | calibrated P(-1 PRF) at that position — the same value as the per-nucleotide track |
+| `top{k}_plus1_PRF_prob` | calibrated P(+1 PRF) at that position |
 | `top{k}_type` | predicted frameshift class at that peak: `-1` (-1 PRF), `+1` (+1 PRF), or `0` (no frameshift detected) |
+
+Peaks are ranked by `minus1_PRF_prob + plus1_PRF_prob` — the most
+frameshift-like positions, whichever direction. `top{k}_type` is the argmax
+over all three classes, so it is `0` when `no_PRF` outweighs the two together.
 
 A practical reading: `top1_type` answers *"is there a PRF, and which kind?"*;
 `top1_pos` answers *"where?"*.
@@ -84,9 +89,10 @@ With `--both-strands` the `top{k}_*` columns are duplicated into `fwd_`- and
 records/                              # per-record summary scalars (R = number of records)
     accession_id     (R,) str
     length           (R,) int
-    top{k}_pos       (R,) int
-    top{k}_prob      (R,) float32
-    top{k}_type      (R,) int8        # -1, 0, or +1
+    top{k}_pos             (R,) int
+    top{k}_minus1_PRF_prob (R,) float32
+    top{k}_plus1_PRF_prob  (R,) float32
+    top{k}_type            (R,) int8   # -1, 0, or +1
 per_nucleotide/                       # one group per FASTA record
     {accession_id}/                   # L = length of that record
         no_PRF_prob      (L,) float32
@@ -125,13 +131,14 @@ records = predictor.predict_fasta("input.fasta", top_k=3)
 for r in records:
     print(r["accession_id"], r["strand"])
     for t in r["top"]:
-        print("  pos=", t["pos"], "type=", t["type"], "prob=", t["prob"])
+        print("  pos=", t["pos"], "type=", t["type"],
+              "P(-1)=", t["minus1_PRF_prob"], "P(+1)=", t["plus1_PRF_prob"])
 ```
 
 Each entry has `accession_id`, `length`, `strand`, the three per-nucleotide
 tracks `no_PRF_prob` / `minus1_PRF_prob` / `plus1_PRF_prob` (each `(L,)`
 float32, named as in `predictions.h5`), and `top` — a list of
-`{pos, prob, type}`. With `both_strands=True`, `r["fwd"]` and `r["rev"]` hold
+`{pos, minus1_PRF_prob, plus1_PRF_prob, type}`. With `both_strands=True`, `r["fwd"]` and `r["rev"]` hold
 each orientation's own tracks and `top`.
 
 ## Hardware

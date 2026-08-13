@@ -36,14 +36,16 @@ def test_cli_output_schema():
         with open(os.path.join(out, "predictions.csv")) as fh:
             header = next(csv.reader(fh))
         assert header[:2] == ["accession_id", "length"]
-        assert header[2:] == [f"top{k}_{f}" for k in (1, 2, 3)
-                              for f in ("pos", "prob", "type")]
+        assert header[2:] == [
+            f"top{k}_{f}" for k in (1, 2, 3)
+            for f in ("pos", "minus1_PRF_prob", "plus1_PRF_prob", "type")]
 
         with h5py.File(os.path.join(out, "predictions.h5")) as f:
             assert set(f["records"].keys()) == {
                 "accession_id", "length",
                 *(f"top{k}_{s}" for k in (1, 2, 3)
-                  for s in ("pos", "prob", "type")),
+                  for s in ("pos", "minus1_PRF_prob", "plus1_PRF_prob",
+                            "type")),
             }
             grp = f["per_nucleotide"]["rec0"]
             assert set(grp.keys()) == {"no_PRF_prob", "minus1_PRF_prob",
@@ -71,7 +73,7 @@ def test_cli_output_schema_both_strands():
             rows = list(csv.DictReader(fh))
         expected = ["accession_id", "length"] + [
             f"{p}top{k}_{f}" for p in ("fwd_", "rev_") for k in (1, 2, 3)
-            for f in ("pos", "prob", "type")
+            for f in ("pos", "minus1_PRF_prob", "plus1_PRF_prob", "type")
         ]
         assert list(rows[0].keys()) == expected
         for row in rows:
@@ -150,6 +152,12 @@ def test_predict_fasta_smoke():
             assert r["fwd"] is None and r["rev"] is None
             assert len(r["top"]) == 3
             for t in r["top"]:
-                assert set(t) == {"pos", "prob", "type"}
+                assert set(t) == {"pos", "minus1_PRF_prob", "plus1_PRF_prob",
+                                  "type"}
                 assert t["type"] in (-1, 0, 1)
                 assert 1 <= t["pos"] <= 400 or t["pos"] == -1
+                # A peak's reported probabilities are exactly the track
+                # values at that position.
+                i = t["pos"] - 1
+                assert t["minus1_PRF_prob"] == r["minus1_PRF_prob"][i]
+                assert t["plus1_PRF_prob"] == r["plus1_PRF_prob"][i]

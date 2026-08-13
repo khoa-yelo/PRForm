@@ -40,28 +40,33 @@ def _to_device(device):
     return torch.device(device)
 
 
-def _find_top_k(prf_prob, type_arr, k):
-    n = min(k, prf_prob.size)
-    if n == 0:
-        return [{"pos": -1, "prob": float("nan"), "type": 0}] * k
-    top_idx = np.argsort(prf_prob)[-n:][::-1]
-    out = [
-        {"pos": int(i) + 1,
-         "prob": float(prf_prob[i]),
-         "type": int(type_arr[i])}
-        for i in top_idx
-    ]
-    while len(out) < k:
-        out.append({"pos": -1, "prob": float("nan"), "type": 0})
-    return out
+_EMPTY_PEAK = {"pos": -1, "minus1_PRF_prob": float("nan"),
+               "plus1_PRF_prob": float("nan"), "type": 0}
 
 
 def _compute_peaks(cal, top_k):
-    """Top-k calibrated PRF peaks from the per-nucleotide tracks."""
+    """Top-k peaks from the calibrated per-nucleotide tracks.
+
+    Peaks are ranked by P(-1) + P(+1) — the most frameshift-like positions,
+    regardless of direction — but each peak reports the two class
+    probabilities separately, so the reported values are exactly the track
+    values at that position. "type" is the argmax over all three classes and
+    is 0 when no_PRF wins."""
     prf_prob = cal[1] + cal[2]
+    n = min(top_k, prf_prob.size)
+    if n == 0:
+        return [dict(_EMPTY_PEAK) for _ in range(top_k)]
     pred_cls = cal.argmax(axis=0)
-    type_arr = np.array([_TYPE_LABEL[int(c)] for c in pred_cls], dtype=np.int8)
-    return _find_top_k(prf_prob, type_arr, k=top_k)
+    out = [
+        {"pos": int(i) + 1,
+         "minus1_PRF_prob": float(cal[1][i]),
+         "plus1_PRF_prob": float(cal[2][i]),
+         "type": _TYPE_LABEL[int(pred_cls[i])]}
+        for i in np.argsort(prf_prob)[-n:][::-1]
+    ]
+    while len(out) < top_k:
+        out.append(dict(_EMPTY_PEAK))
+    return out
 
 
 def _flip_to_forward(rec, top_k):
@@ -257,7 +262,10 @@ class PRFormPredictor:
             no_PRF_prob      (L,) float32   calibrated per-nucleotide
             minus1_PRF_prob  (L,) float32   class probabilities, summing
             plus1_PRF_prob   (L,) float32   to 1 at each position
-            top              list of {pos (1-based), prob, type (-1/0/+1)}
+            top              list of peaks, each {pos (1-based),
+                             minus1_PRF_prob, plus1_PRF_prob,
+                             type (-1/0/+1)}; ranked by the sum of the two
+                             probabilities
             fwd, rev         each orientation's own tracks + top, or None
                              without both_strands
 

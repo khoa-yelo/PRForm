@@ -44,8 +44,9 @@ isn't on your `PATH`.)
 Writes two files into `results/`:
 
 - `predictions.csv` — one row per FASTA record: the top-k predicted peak
-  positions with their calibrated PRF probability and frameshift type
-  (-1 PRF, +1 PRF, or no frameshift detected).
+  positions, each with its calibrated -1 and +1 probabilities and the
+  predicted frameshift type (-1 PRF, +1 PRF, or no frameshift detected).
+  Peaks are ranked by `minus1_PRF_prob + plus1_PRF_prob`.
 - `predictions.h5` — full per-nucleotide calibrated probability tracks.
 
 `predictions.h5` layout:
@@ -54,9 +55,10 @@ Writes two files into `results/`:
 records/
     accession_id     (R,) str
     length           (R,) int
-    top{k}_pos       (R,) int      # k = 1..top_k, 1-based; -1 if no peak
-    top{k}_prob      (R,) float32
-    top{k}_type      (R,) int8     # -1 PRF, +1 PRF, or 0 = no frameshift detected
+    top{k}_pos             (R,) int      # k = 1..top_k, 1-based; -1 if no peak
+    top{k}_minus1_PRF_prob (R,) float32  # the track values at that position
+    top{k}_plus1_PRF_prob  (R,) float32
+    top{k}_type            (R,) int8     # -1 PRF, +1 PRF, or 0 = none
 per_nucleotide/
     {accession_id}/                # one group per FASTA record
         no_PRF_prob      (L,) float32
@@ -97,13 +99,14 @@ forward block and a reverse block:
 ```
 predictions.csv
     accession_id, length,
-    fwd_top{k}_pos, fwd_top{k}_prob, fwd_top{k}_type,
-    rev_top{k}_pos, rev_top{k}_prob, rev_top{k}_type
+    fwd_top{k}_pos, fwd_top{k}_minus1_PRF_prob, fwd_top{k}_plus1_PRF_prob, fwd_top{k}_type,
+    rev_top{k}_pos, rev_top{k}_minus1_PRF_prob, rev_top{k}_plus1_PRF_prob, rev_top{k}_type
 
 predictions.h5
     records/                       # same fwd_/rev_ prefixes as the CSV
         accession_id, length,
-        fwd_top{k}_{pos,prob,type}, rev_top{k}_{pos,prob,type}
+        fwd_top{k}_{pos,minus1_PRF_prob,plus1_PRF_prob,type}
+        rev_top{k}_{pos,minus1_PRF_prob,plus1_PRF_prob,type}
     per_nucleotide/
         {accession_id}/
             fwd/  no_PRF_prob, minus1_PRF_prob, plus1_PRF_prob   (L,) each
@@ -190,7 +193,7 @@ Each result entry is:
 | `no_PRF_prob` | (L,) float32 | calibrated per-nucleotide class |
 | `minus1_PRF_prob` | (L,) float32 | probabilities; the three sum |
 | `plus1_PRF_prob` | (L,) float32 | to 1 at each position |
-| `top` | list | `{pos, prob, type}` per peak, `pos` 1-based |
+| `top` | list | per peak: `{pos, minus1_PRF_prob, plus1_PRF_prob, type}`, `pos` 1-based |
 | `fwd`, `rev` | dict or None | each orientation's own tracks + `top` |
 
 Track names match `predictions.h5`, and everything is in forward-genome

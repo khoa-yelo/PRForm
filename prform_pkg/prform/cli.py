@@ -85,9 +85,13 @@ def _setup_logging(quiet):
 
 
 _TOP_SCALAR_DTYPES = [
-    ("pos", np.int64), ("prob", np.float32), ("type", np.int8),
+    ("pos", np.int64),
+    ("minus1_PRF_prob", np.float32),
+    ("plus1_PRF_prob", np.float32),
+    ("type", np.int8),
 ]
-_MISSING_PEAK = {"pos": -1, "prob": float("nan"), "type": 0}
+_MISSING_PEAK = {"pos": -1, "minus1_PRF_prob": float("nan"),
+                 "plus1_PRF_prob": float("nan"), "type": 0}
 
 
 def _strand_prefixes(both_strands):
