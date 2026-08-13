@@ -54,3 +54,6 @@ dist/
 # Misc
 taxdump.tar.gz
 research/server/
+
+# local PyPI upload token - never commit
+.pypi_token
