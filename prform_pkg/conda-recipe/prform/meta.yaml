@@ -1,5 +1,5 @@
 {% set name = "prform" %}
-{% set version = "0.2.0" %}
+{% set version = "0.2.1" %}
 
 package:
   name: {{ name|lower }}
@@ -9,8 +9,8 @@ source:
   # Bioconda recipes pull from a tagged PyPI release.
   url: https://pypi.io/packages/source/{{ name[0] }}/{{ name }}/{{ name }}-{{ version }}.tar.gz
   # Verified against the published sdist:
-  #   curl -sL https://pypi.io/packages/source/p/prform/prform-0.2.0.tar.gz | sha256sum
-  sha256: 686622d046ba60ce2f0c297963a80d56e167dea8adb80cb459bc767937d1b700
+  #   curl -sL https://pypi.io/packages/source/p/prform/prform-0.2.1.tar.gz | sha256sum
+  sha256: a79ccbaff7290559576070a190bdc522117e4cc99a61340fc91e56a0e7164334
 
 build:
   number: 0
