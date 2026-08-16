@@ -249,6 +249,12 @@ def seed_prf_products(fasta_path: Path, gff_path: Path | None, output_dir: Path,
     summaries = []
     for accession, peaks in peaks_by_record.items():
         for peak in peaks[:3]:
+            try:
+                shift = int(peak.get("type", 0))
+            except (TypeError, ValueError):
+                shift = 0
+            if shift not in {-1, 1}:
+                continue
             pos = peak.get("pos")
             if not pos or pos < 1:
                 continue

@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from contextlib import asynccontextmanager
+from importlib.resources import files
 from pathlib import Path
 from typing import Annotated
 
@@ -69,11 +70,14 @@ def _find_bundled_fasta_for_accessions(accession_ids: set[str]) -> tuple[str, st
     if not accession_ids:
         return None
 
-    examples_root = Path(__file__).resolve().parents[1] / "prform_pkg" / "prform" / "_data" / "examples"
-    if not examples_root.exists():
+    try:
+        examples_root = files("prform._data").joinpath("examples")
+    except (ModuleNotFoundError, TypeError):
+        return None
+    if not examples_root.is_dir():
         return None
 
-    for path in sorted(examples_root.rglob("*.fasta")):
+    for path in sorted(_iter_bundled_fastas(examples_root), key=str):
         try:
             fasta_text = path.read_text(encoding="utf-8")
             fasta_ids = {record.accession_id for record in parse_fasta_text(fasta_text)}
@@ -83,6 +87,14 @@ def _find_bundled_fasta_for_accessions(accession_ids: set[str]) -> tuple[str, st
             return path.name, fasta_text
 
     return None
+
+
+def _iter_bundled_fastas(directory):
+    for path in directory.iterdir():
+        if path.is_dir():
+            yield from _iter_bundled_fastas(path)
+        elif path.name.lower().endswith(".fasta"):
+            yield path
 
 
 @app.post("/api/jobs", response_model=CreateJobResponse)
@@ -279,7 +291,7 @@ def get_record_tracks(job_id: str, accession_id: str, db: Session = Depends(get_
         content=body,
         media_type="application/octet-stream",
         headers={
-            "X-Track-Order": "no_prf,minus1_prf,plus1_prf,flank_minus1,flank_plus1",
+            "X-Track-Order": "no_prf,minus1_prf,plus1_prf",
             "X-Track-Dtype": "float32-little-endian",
             "X-Track-Length": str(length),
         },
