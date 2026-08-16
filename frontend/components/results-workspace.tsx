@@ -256,6 +256,7 @@ const FEATURE_LABEL_CHAR_WIDTH = 5.8;
 const FEATURE_LABEL_PADDING = 10;
 const POSITION_STEP_NT = 3;
 const AUTO_PRODUCT_CONTEXT_KEY = "auto";
+const CODON_ZOOM_MAX_NT = 180;
 
 const CODON_TABLE: Record<string, string> = {
   TTT: "F", TTC: "F", TTA: "L", TTG: "L", TCT: "S", TCC: "S", TCA: "S", TCG: "S",
@@ -667,6 +668,9 @@ function TrackPanel({
     () => computeFrameshiftProducts(sequence, position, 1000, features, record.accession_id, productContextKey),
     [sequence, position, features, record.accession_id, productContextKey]
   );
+  const showZoomedCodons = productRows.ready
+    && markerInView
+    && view.end - view.start + 1 <= CODON_ZOOM_MAX_NT;
 
   function stopMarkerAutoPan() {
     if (markerAutoPanRef.current !== null) {
@@ -1035,6 +1039,15 @@ function TrackPanel({
 
         {tooltip ? <TrackTooltip tooltip={tooltip} svgWidth={svgWidth} /> : null}
       </svg>
+      {showZoomedCodons ? (
+        <CodonFrameView
+          sequence={sequence}
+          products={productRows}
+          shift={shift}
+          view={view}
+          onShiftChange={onShiftChange}
+        />
+      ) : null}
     </section>
   );
 }
@@ -1992,7 +2005,6 @@ function FrameshiftPanel({
         </label>
         <button type="button" onClick={() => onPositionChange(peak.pos)}>Reset</button>
       </div>
-      <CodonFrameView sequence={sequence} products={products} shift={shift} onShiftChange={onShiftChange} />
       <div className="product-grid">
         <div className="product-card">
           <div className="product-card-title">
@@ -2073,11 +2085,13 @@ function CodonFrameView({
   sequence,
   products,
   shift,
+  view,
   onShiftChange,
 }: {
   sequence: string;
   products: ProductSet;
   shift: -1 | 1;
+  view: ViewWindow;
   onShiftChange: (shift: -1 | 1) => void;
 }) {
   const rows = useMemo(
@@ -2088,10 +2102,15 @@ function CodonFrameView({
   if (!products.ready || rows.length === 0) return null;
 
   return (
-    <div className="codon-view" aria-label="Codon-level translation around selected site">
+    <div className="codon-view" aria-label="Zoomed DNA, RNA, and protein translation around selected site">
       <div className="codon-view-header">
-        <h3>Codon View</h3>
-        <span>{products.strand} strand, site {(products.slip0 + 1).toLocaleString()}</span>
+        <div>
+          <h3>Zoomed DNA → RNA → Protein</h3>
+          <p>Each codon column is ordered DNA, RNA, then translated protein.</p>
+        </div>
+        <span>
+          view {view.start.toLocaleString()}-{view.end.toLocaleString()} · {products.strand} strand, site {(products.slip0 + 1).toLocaleString()}
+        </span>
       </div>
       <div className="codon-frame-list">
         {rows.map((row) => {
