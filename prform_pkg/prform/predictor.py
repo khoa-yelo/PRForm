@@ -14,14 +14,13 @@ import numpy as np
 import torch
 
 from prform._calibrator import PRFormCalibrator, load_bundled_calibrator
-from prform._io import parse_fasta, sequence_to_blocks
+from prform._io import parse_fasta, reverse_complement, sequence_to_blocks
 from prform._model import PRForm_10k
 
 
 _DEFAULT_BLOCK_LEN = 15000
 _DEFAULT_FLANK = 5000
 _TYPE_LABEL = {0: 0, 1: -1, 2: 1}
-_TOP_PEAK_MIN_DISTANCE = 30
 
 
 def _load_bundled_checkpoint(device):
@@ -41,33 +40,98 @@ def _to_device(device):
     return torch.device(device)
 
 
-def _find_top_k(prf_prob, type_arr, k, min_distance=_TOP_PEAK_MIN_DISTANCE):
-    """Return separated PRF probability peaks, not adjacent bases in one bump."""
-    if k <= 0:
-        return []
+_EMPTY_PEAK = {"pos": -1, "minus1_PRF_prob": float("nan"),
+               "plus1_PRF_prob": float("nan"), "type": 0}
 
-    scores = np.asarray(prf_prob)
-    valid_idx = np.flatnonzero(np.isfinite(scores))
-    if valid_idx.size == 0:
-        return [{"pos": -1, "prob": float("nan"), "type": 0}] * k
 
-    min_distance = max(0, int(min_distance))
-    ordered_idx = valid_idx[np.argsort(scores[valid_idx])[::-1]]
-    top_idx = []
-    for idx in ordered_idx:
-        if all(abs(int(idx) - int(selected)) >= min_distance for selected in top_idx):
-            top_idx.append(idx)
-            if len(top_idx) >= k:
-                break
+def _compute_peaks(cal, top_k):
+    """Top-k peaks from the calibrated per-nucleotide tracks.
 
+    Peaks are ranked by P(-1) + P(+1) — the most frameshift-like positions,
+    regardless of direction — but each peak reports the two class
+    probabilities separately, so the reported values are exactly the track
+    values at that position. "type" is the argmax over all three classes and
+    is 0 when no_PRF wins."""
+    prf_prob = cal[1] + cal[2]
+    n = min(top_k, prf_prob.size)
+    if n == 0:
+        return [dict(_EMPTY_PEAK) for _ in range(top_k)]
+    pred_cls = cal.argmax(axis=0)
     out = [
         {"pos": int(i) + 1,
-         "prob": float(scores[i]),
-         "type": int(type_arr[i])}
-        for i in top_idx
+         "minus1_PRF_prob": float(cal[1][i]),
+         "plus1_PRF_prob": float(cal[2][i]),
+         "type": _TYPE_LABEL[int(pred_cls[i])]}
+        for i in np.argsort(prf_prob)[-n:][::-1]
     ]
-    while len(out) < k:
-        out.append({"pos": -1, "prob": float("nan"), "type": 0})
+    while len(out) < top_k:
+        out.append(dict(_EMPTY_PEAK))
+    return out
+
+
+def _flip_to_forward(rec, top_k):
+    """Mirror a minus-strand record's per-nt tracks back into forward-genome
+    coordinate order, so positions align with the orientation of the input
+    FASTA. Class channels are unchanged (a -1 PRF read on the reverse
+    complement is still a -1 PRF); only position order is reversed, so peaks
+    are recomputed afterwards."""
+    rec["_cal"] = rec["_cal"][:, ::-1].copy()
+    rec["top"] = _compute_peaks(rec["_cal"], top_k)
+    return rec
+
+
+# Per-nucleotide track names, shared with the HDF5 output so the Python API and
+# predictions.h5 use one vocabulary. Row i of the internal (3, L) array is
+# _TRACK_NAMES[i].
+_TRACK_NAMES = ("no_PRF_prob", "minus1_PRF_prob", "plus1_PRF_prob")
+
+# _cal (the raw (3, L) array) and _seq_prob are internal: they drive peak
+# finding and strand selection, then are replaced/dropped before returning.
+_STRAND_VIEW_KEYS = ("_seq_prob", "_cal", "top")
+
+
+def _expose_tracks(d):
+    """Replace the internal (3, L) array with one named (L,) track per class,
+    and drop the internal strand-selection score."""
+    cal = d.pop("_cal")
+    d.pop("_seq_prob", None)
+    for i, name in enumerate(_TRACK_NAMES):
+        d[name] = cal[i]
+    return d
+
+
+def _strand_view(rec):
+    """The per-strand payload kept alongside the merged record."""
+    if rec is None:
+        return None
+    return {k: rec[k] for k in _STRAND_VIEW_KEYS}
+
+
+def _merge_strands(fwd_records, rev_records, top_k):
+    """Per record, keep the higher-scoring strand as the record's own values,
+    and attach both orientations under "fwd"/"rev". The reverse pass is always
+    flipped back to forward-genome coordinates, so both views index the input
+    sequence identically. Adds the strand field."""
+    rev_by_id = {r["accession_id"]: r for r in rev_records}
+    out = []
+    for f in fwd_records:
+        r = rev_by_id.pop(f["accession_id"], None)
+        if r is not None:
+            r = _flip_to_forward(r, top_k)
+        rev_wins = r is not None and r["_seq_prob"] > f["_seq_prob"]
+        merged = dict(r if rev_wins else f)
+        merged["strand"] = "-" if rev_wins else "+"
+        merged["fwd"] = _strand_view(f)
+        merged["rev"] = _strand_view(r)
+        out.append(merged)
+    # Defensive: records that only survived the reverse pass.
+    for r in rev_by_id.values():
+        r = _flip_to_forward(r, top_k)
+        merged = dict(r)
+        merged["strand"] = "-"
+        merged["fwd"] = None
+        merged["rev"] = _strand_view(r)
+        out.append(merged)
     return out
 
 
@@ -148,49 +212,22 @@ class PRFormPredictor:
                 continue
             raw = np.concatenate(raw_parts, axis=1).astype(np.float32)
 
-            cal_out = self.calibrator.predict(raw)
-            cal = cal_out["probs_3"]
-            fm1 = cal_out["probs_minus1_flank"]
-            fp1 = cal_out["probs_plus1_flank"]
+            cal = self.calibrator.predict(raw)["probs_3"]
 
             raw_max = float((raw[1] + raw[2]).max())
             seq_prob = self.calibrator.transform_sequence(raw_max)
 
-            prf_prob = cal[1] + cal[2]
-            pred_cls = cal.argmax(axis=0)
-            type_arr = np.array([_TYPE_LABEL[int(c)] for c in pred_cls],
-                                 dtype=np.int8)
-            top = _find_top_k(prf_prob, type_arr, k=top_k)
-            for t in top:
-                if 0 < t["pos"] <= fm1.size:
-                    t["flank_minus1"] = float(fm1[t["pos"] - 1])
-                    t["flank_plus1"] = float(fp1[t["pos"] - 1])
-                else:
-                    t["flank_minus1"] = float("nan")
-                    t["flank_plus1"] = float("nan")
-
             records.append({
                 "accession_id": rec_id,
                 "length": int(raw.shape[1]),
-                "cal_probs_3": cal,
-                "flank_minus1": fm1,
-                "flank_plus1": fp1,
-                "sequence_prob": float(seq_prob),
-                "top": top,
+                "top": _compute_peaks(cal, top_k),
+                # Internal, see _TRACK_NAMES / _STRAND_VIEW_KEYS.
+                "_cal": cal,
+                "_seq_prob": float(seq_prob),
             })
         return records
 
-    def predict_sequences(self, sequences, top_k=3):
-        """
-        Parameters
-        ----------
-        sequences : iterable of (record_id, sequence_str)
-        top_k : int
-
-        Returns
-        -------
-        list of dicts (one per record)
-        """
+    def _score_one_strand(self, sequences, top_k):
         blocks = []
         for rec_id, seq in sequences:
             blocks.extend(sequence_to_blocks(
@@ -201,5 +238,61 @@ class PRFormPredictor:
         probs_3 = self._infer_blocks(blocks)
         return self._aggregate_record(blocks, probs_3, top_k)
 
-    def predict_fasta(self, path, top_k=3):
-        return self.predict_sequences(parse_fasta(path), top_k=top_k)
+    def predict_sequences(self, sequences, top_k=3, both_strands=False):
+        """
+        Parameters
+        ----------
+        sequences : iterable of (record_id, sequence_str)
+        top_k : int
+        both_strands : bool
+            Score each record on the forward strand and on its reverse
+            complement, keeping the higher-scoring strand per record. PRForm
+            is a directional detector, so a PRF encoded on the minus strand of
+            the input is only visible on the reverse-complement pass. Doubles
+            inference cost.
+
+        Returns
+        -------
+        list of dicts, one per record:
+
+            accession_id     str
+            length           int   sequence length in nt
+            strand           str   '+', or '-' when the reverse complement
+                                   scored higher under both_strands
+            no_PRF_prob      (L,) float32   calibrated per-nucleotide
+            minus1_PRF_prob  (L,) float32   class probabilities, summing
+            plus1_PRF_prob   (L,) float32   to 1 at each position
+            top              list of peaks, each {pos (1-based),
+                             minus1_PRF_prob, plus1_PRF_prob,
+                             type (-1/0/+1)}; ranked by the sum of the two
+                             probabilities
+            fwd, rev         each orientation's own tracks + top, or None
+                             without both_strands
+
+        Everything is from the winning strand and in forward-genome
+        coordinates. The track names match predictions.h5.
+        """
+        sequences = list(sequences)
+        fwd = self._score_one_strand(sequences, top_k)
+        if not both_strands:
+            for r in fwd:
+                r["strand"] = "+"
+                r["fwd"] = None
+                r["rev"] = None
+            records = fwd
+        else:
+            rev = self._score_one_strand(
+                [(rec_id, reverse_complement(seq)) for rec_id, seq in sequences],
+                top_k,
+            )
+            records = _merge_strands(fwd, rev, top_k)
+        for r in records:
+            _expose_tracks(r)
+            for view in (r.get("fwd"), r.get("rev")):
+                if view is not None:
+                    _expose_tracks(view)
+        return records
+
+    def predict_fasta(self, path, top_k=3, both_strands=False):
+        return self.predict_sequences(parse_fasta(path), top_k=top_k,
+                                      both_strands=both_strands)
