@@ -170,6 +170,8 @@ type ProductSpan = {
 type CodonCell = {
   key: string;
   coordLabel: string;
+  genomicStart1: number;
+  genomicEnd1: number;
   relativeLabel: string;
   dna: string;
   rna: string;
@@ -689,9 +691,15 @@ function TrackPanel({
     ),
     [sequence, position, features, record.accession_id, productContextKey, record.strand]
   );
-  const showZoomedCodons = productRows.ready
-    && markerInView
+  const codonZoomActive = markerInView
     && view.end - view.start + 1 <= CODON_ZOOM_MAX_NT;
+  const codonRows = useMemo(
+    () => codonZoomActive
+      ? buildCodonFrameRows(sequence, productRows, shift, position, record.strand ?? "+")
+      : [],
+    [codonZoomActive, sequence, productRows, shift, position, record.strand]
+  );
+  const showZoomedCodons = codonRows.length > 0;
 
   function stopMarkerAutoPan() {
     if (markerAutoPanRef.current !== null) {
@@ -842,8 +850,8 @@ function TrackPanel({
             view {view.start.toLocaleString()}-{view.end.toLocaleString()} / genome {record.length.toLocaleString()} nt
             {showWinningStrand ? ` · winning strand ${record.strand ?? "+"}` : ""}
           </span>
-          <button type="button" onClick={() => setView(zoomView(view, record.length, 0.65))}>Zoom in</button>
-          <button type="button" onClick={() => setView(zoomView(view, record.length, 1.45))}>Zoom out</button>
+          <button type="button" onClick={() => setView(zoomView(view, record.length, 0.65, position))}>Zoom in</button>
+          <button type="button" onClick={() => setView(zoomView(view, record.length, 1.45, position))}>Zoom out</button>
           <button type="button" onClick={() => setView({ start: 1, end: record.length })}>Reset view</button>
         </div>
       </div>
@@ -870,7 +878,9 @@ function TrackPanel({
         viewBox={`0 0 ${svgWidth} ${SVG_HEIGHT}`}
         preserveAspectRatio="none"
         role="img"
-        aria-label="Genome annotations, frameshift products, and six-frame ORF tracks"
+        aria-label={showZoomedCodons
+          ? "Genome annotations, frameshift products with embedded DNA and protein codons, and six-frame ORF tracks"
+          : "Genome annotations, frameshift products, and six-frame ORF tracks"}
         onPointerDown={(event) => {
           const point = svgPoint(event, svgRef.current, svgWidth);
           if (point.inViewBox && isMinimapArea(point.x, point.y, trackRight)) {
@@ -945,6 +955,9 @@ function TrackPanel({
           if (!drag) setTooltip(null);
         }}
       >
+        {showZoomedCodons ? (
+          <desc>Each zoomed codon cell shows its DNA triplet above the translated amino acid inside the 0, -1, and +1 frameshift rows.</desc>
+        ) : null}
         <rect x="0" y="0" width={svgWidth} height={SVG_HEIGHT} className="track-bg" />
         <g className="track-regions" aria-hidden="true">
           <rect x={REGION_LEFT} y={FEATURE_REGION_Y} width={svgWidth - REGION_LEFT - REGION_RIGHT_PADDING} height={FEATURE_REGION_HEIGHT} rx="10" className="track-region features-region" />
@@ -969,7 +982,15 @@ function TrackPanel({
           selectedShift={shift}
           view={view}
           trackRight={trackRight}
+          showCodons={showZoomedCodons}
         />
+        {showZoomedCodons ? (
+          <ZoomedCodonTrack
+            rows={codonRows}
+            view={view}
+            trackRight={trackRight}
+          />
+        ) : null}
 
         {record.top_peaks.map((nextPeak, index) => {
           if (nextPeak.pos < view.start || nextPeak.pos > view.end) return null;
@@ -1061,15 +1082,6 @@ function TrackPanel({
 
         {tooltip ? <TrackTooltip tooltip={tooltip} svgWidth={svgWidth} /> : null}
       </svg>
-      {showZoomedCodons ? (
-        <CodonFrameView
-          sequence={sequence}
-          products={productRows}
-          shift={shift}
-          view={view}
-          onShiftChange={onShiftChange}
-        />
-      ) : null}
     </section>
   );
 }
@@ -2125,93 +2137,59 @@ function FrameshiftPanel({
   );
 }
 
-function CodonFrameView({
-  sequence,
-  products,
-  shift,
+function ZoomedCodonTrack({
+  rows,
   view,
-  onShiftChange,
+  trackRight,
 }: {
-  sequence: string;
-  products: ProductSet;
-  shift: -1 | 1;
+  rows: CodonFrameRow[];
   view: ViewWindow;
-  onShiftChange: (shift: -1 | 1) => void;
+  trackRight: number;
 }) {
-  const rows = useMemo(
-    () => buildCodonFrameRows(sequence, products, shift),
-    [sequence, products, shift]
-  );
-
-  if (!products.ready || rows.length === 0) return null;
+  const ntWidth = (trackRight - TRACK_LEFT) / Math.max(1, view.end - view.start + 1);
+  const cellWidth = clamp(ntWidth * 3 - 1, 12, 44);
+  const rowY = (row: CodonFrameRow) => row.shift === -1
+    ? PRODUCT_ROW_MINUS_AXIS_Y
+    : row.shift === 1
+      ? PRODUCT_ROW_PLUS_AXIS_Y
+      : PRODUCT_ROW_NO_AXIS_Y;
 
   return (
-    <div className="codon-view" aria-label="Zoomed DNA, RNA, and protein translation around selected site">
-      <div className="codon-view-header">
-        <div>
-          <h3>Zoomed DNA → RNA → Protein</h3>
-          <p>Each codon column is ordered DNA, RNA, then translated protein.</p>
-        </div>
-        <span>
-          view {view.start.toLocaleString()}-{view.end.toLocaleString()} · {products.strand} strand, site {(products.slip0 + 1).toLocaleString()}
-        </span>
-      </div>
-      <div className="codon-frame-list">
-        {rows.map((row) => {
-          const selectable = row.shift === -1 || row.shift === 1;
-          return (
-          <div
-            key={row.key}
-            className={[
-              "codon-frame-row",
-              selectable ? "selectable-codon-frame" : "",
-              row.selected ? "selected-codon-frame" : "",
-            ].filter(Boolean).join(" ")}
-            role={selectable ? "button" : undefined}
-            tabIndex={selectable ? 0 : undefined}
-            aria-pressed={selectable ? row.selected : undefined}
-            onClick={selectable ? () => onShiftChange(row.shift as -1 | 1) : undefined}
-            onKeyDown={selectable ? (event) => {
-              if (event.key !== "Enter" && event.key !== " ") return;
-              event.preventDefault();
-              onShiftChange(row.shift as -1 | 1);
-            } : undefined}
-          >
-            <div className="codon-frame-label">
-              <strong>{row.label}</strong>
-              <span>{row.detail}</span>
-            </div>
-            <div className="codon-row-body">
-              <div className="codon-ruler" aria-hidden="true">
-                <span>{row.startLabel}</span>
-                <span>{row.centerLabel}</span>
-                <span>{row.endLabel}</span>
-              </div>
-              <div className="codon-strip">
-                {row.cells.map((cell) => (
-                  <div
-                    key={cell.key}
-                    className={[
-                      "codon-cell",
-                      cell.isSite ? "codon-site" : "",
-                      cell.isTranslationStart ? "codon-translation-start" : "",
-                      cell.isStop ? "codon-stop" : "",
-                    ].filter(Boolean).join(" ")}
-                    title={`${cell.coordLabel}: DNA ${cell.dna}, RNA ${cell.rna}, amino acid ${cell.aa}`}
-                  >
-                    <span className="codon-coord">{cell.relativeLabel}</span>
-                    <span className="codon-dna">{cell.dna}</span>
-                    <span className="codon-rna">{cell.rna}</span>
-                    <span className="codon-aa">{cell.aa}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-          );
-        })}
-      </div>
-    </div>
+    <g
+      className="zoomed-codon-track"
+      role="group"
+      aria-label="Zoomed DNA and protein codons inside frameshift tracks"
+    >
+      <title>Zoomed DNA and translated protein codons at the selected site</title>
+      <text x="272" y={PRODUCTS_BADGE_TEXT_Y} className="zoomed-codon-caption">
+        zoomed codons: DNA / protein
+      </text>
+      {rows.map((row) => (
+        <g key={row.key} className={row.selected ? "zoomed-codon-row selected" : "zoomed-codon-row"}>
+          <title>{row.label}: {row.detail}</title>
+          {row.cells
+            .filter((cell) => cell.genomicStart1 >= view.start && cell.genomicEnd1 <= view.end)
+            .map((cell) => {
+              const center1 = (cell.genomicStart1 + cell.genomicEnd1) / 2;
+              const x = positionToX(center1, view, trackRight);
+              const classes = [
+                "zoomed-codon-cell",
+                cell.isSite ? "site" : "",
+                cell.isTranslationStart ? "start" : "",
+                cell.isStop ? "stop" : "",
+              ].filter(Boolean).join(" ");
+              return (
+                <g key={cell.key} className={classes}>
+                  <title>{cell.coordLabel}: DNA {cell.dna}, RNA {cell.rna}, amino acid {cell.aa}</title>
+                  <rect x={x - cellWidth / 2} y={rowY(row) - 11} width={cellWidth} height="22" rx="2" />
+                  <text x={x} y={rowY(row) - 2} textAnchor="middle" className="zoomed-codon-dna">{cell.dna}</text>
+                  <text x={x} y={rowY(row) + 8} textAnchor="middle" className="zoomed-codon-aa">{cell.aa}</text>
+                </g>
+              );
+            })}
+        </g>
+      ))}
+    </g>
   );
 }
 
@@ -2219,12 +2197,14 @@ function ProductRows({
   products,
   selectedShift,
   view,
-  trackRight
+  trackRight,
+  showCodons,
 }: {
   products: ProductSet;
   selectedShift: -1 | 1;
   view: ViewWindow;
   trackRight: number;
+  showCodons: boolean;
 }) {
   const drawSegment = (start0: number, end0: number, y: number, className: string, key: string, rx = 3) => {
     const start1 = start0 + 1;
@@ -2277,7 +2257,13 @@ function ProductRows({
           </g>
         </>
       ) : (
-        <text x="278" y={PRODUCT_ROW_MINUS_Y} className="product-scale-label">{products.message}</text>
+        <text
+          x={showCodons ? 500 : 278}
+          y={showCodons ? PRODUCTS_BADGE_TEXT_Y : PRODUCT_ROW_MINUS_Y}
+          className="product-scale-label"
+        >
+          {products.message}
+        </text>
       )}
     </g>
   );
@@ -2315,32 +2301,48 @@ function normalizeSpan(start0: number, end0: number): ProductSpan {
   };
 }
 
-function buildCodonFrameRows(sequence: string, products: ProductSet, shift: -1 | 1): CodonFrameRow[] {
+function buildCodonFrameRows(
+  sequence: string,
+  products: ProductSet,
+  shift: -1 | 1,
+  position1: number,
+  fallbackStrand: "+" | "-"
+): CodonFrameRow[] {
   const seq = sequence.toUpperCase().replaceAll("U", "T").replace(/[^ACGTN]/g, "N");
-  if (!seq || !products.ready) return [];
+  if (!seq) return [];
 
-  const orientedSeq = products.strand === "-" ? reverseComplement(seq) : seq;
-  const slipOriented0 = products.strand === "-" ? seq.length - 1 - products.slip0 : products.slip0;
-  const contextStartOriented0 = products.strand === "-"
-    ? seq.length - products.noShiftEnd0
-    : products.orfStart0;
+  const strand = products.ready ? products.strand : fallbackStrand;
+  const slip0 = products.ready
+    ? products.slip0
+    : clamp(position1 - 1, 0, seq.length - 1);
+  const orientedSeq = strand === "-" ? reverseComplement(seq) : seq;
+  const slipOriented0 = strand === "-" ? seq.length - 1 - slip0 : slip0;
+  const contextStartOriented0 = products.ready
+    ? strand === "-"
+      ? seq.length - products.noShiftEnd0
+      : products.orfStart0
+    : 0;
   const zeroCodonStart0 = codonStartForPosition(contextStartOriented0, slipOriented0);
   const shiftedRow = (nextShift: -1 | 1): CodonFrameRow => {
     const product = products.byShift[nextShift];
-    const shiftedStartOriented0 = products.strand === "-"
-      ? seq.length - product.downstreamEnd0
-      : product.downstreamStart0;
+    const shiftedStartOriented0 = products.ready
+      ? strand === "-"
+        ? seq.length - product.downstreamEnd0
+        : product.downstreamStart0
+      : slipOriented0 + nextShift + 1;
     return {
       key: `shifted-${nextShift}`,
       label: `${nextShift > 0 ? "+" : ""}${nextShift} frame`,
-      detail: nextShift === shift ? "selected downstream reading frame" : "alternate downstream reading frame",
+      detail: products.ready
+        ? nextShift === shift ? "selected downstream reading frame" : "alternate downstream reading frame"
+        : nextShift === shift ? "selected sequence-relative frame; no upstream ORF" : "alternate sequence-relative frame; no upstream ORF",
       shift: nextShift,
       selected: nextShift === shift,
-      ...codonRowRuler(shiftedStartOriented0, seq.length, products.strand, "shift start"),
+      ...codonRowRuler(shiftedStartOriented0, seq.length, strand, "shift start"),
       cells: buildCodonCells({
         orientedSeq,
         originalLength: seq.length,
-        strand: products.strand,
+        strand,
         centerCodonStart0: shiftedStartOriented0,
         siteOriented0: slipOriented0,
         translationStartOriented0: shiftedStartOriented0,
@@ -2352,16 +2354,16 @@ function buildCodonFrameRows(sequence: string, products: ProductSet, shift: -1 |
     {
       key: "zero",
       label: "0 frame",
-      detail: "coding context before frameshift",
+      detail: products.ready ? "coding context before frameshift" : "sequence-relative frame; no upstream ORF",
       selected: false,
-      ...codonRowRuler(zeroCodonStart0, seq.length, products.strand, "site"),
+      ...codonRowRuler(zeroCodonStart0, seq.length, strand, "site"),
       cells: buildCodonCells({
         orientedSeq,
         originalLength: seq.length,
-        strand: products.strand,
+        strand,
         centerCodonStart0: zeroCodonStart0,
         siteOriented0: slipOriented0,
-        translationStartOriented0: contextStartOriented0,
+        translationStartOriented0: products.ready ? contextStartOriented0 : zeroCodonStart0,
       }),
     },
     shiftedRow(-1),
@@ -2410,9 +2412,13 @@ function buildCodonCells({
     const offsetCodons = Math.round((codonStart0 - centerCodonStart0) / 3);
     const isSite = siteOriented0 >= codonStart0 && siteOriented0 < codonStart0 + 3;
     const isTranslationStart = translationStartOriented0 >= codonStart0 && translationStartOriented0 < codonStart0 + 3;
+    const genomicStart1 = strand === "-" ? originalLength - (codonStart0 + 2) : codonStart0 + 1;
+    const genomicEnd1 = strand === "-" ? originalLength - codonStart0 : codonStart0 + 3;
     cells.push({
       key: `${strand}:${codonStart0}`,
       coordLabel: codonCoordinateLabel(codonStart0, originalLength, strand),
+      genomicStart1,
+      genomicEnd1,
       relativeLabel: isSite ? "site" : isTranslationStart ? "start" : codonRelativeLabel(offsetCodons),
       dna,
       rna: dna.replaceAll("T", "U"),
@@ -3044,9 +3050,11 @@ function clampView(view: ViewWindow, length: number): ViewWindow {
   return { start, end };
 }
 
-function zoomView(view: ViewWindow, length: number, scale: number) {
+function zoomView(view: ViewWindow, length: number, scale: number, focusPosition?: number) {
   const width = view.end - view.start + 1;
-  const center = view.start + width / 2;
+  const center = focusPosition === undefined
+    ? view.start + width / 2
+    : clamp(focusPosition, 1, length);
   const nextWidth = clamp(Math.round(width * scale), 120, length);
   return clampView({ start: Math.round(center - nextWidth / 2), end: Math.round(center + nextWidth / 2) }, length);
 }
