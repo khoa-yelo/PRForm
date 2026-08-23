@@ -21,10 +21,21 @@ def get_predictor():
     return _PREDICTOR
 
 
-def run_prform(fasta_path: Path, output_dir: Path, top_k: int) -> list[dict[str, Any]]:
+def run_prform(
+    fasta_path: Path,
+    output_dir: Path,
+    top_k: int,
+    *,
+    both_strands: bool = False,
+) -> list[dict[str, Any]]:
     output_dir.mkdir(parents=True, exist_ok=True)
     predictor = get_predictor()
-    records = normalize_prform_records(predictor.predict_fasta(str(fasta_path), top_k=top_k), top_k=top_k)
+    published_records = predictor.predict_fasta(
+        str(fasta_path),
+        top_k=top_k,
+        both_strands=both_strands,
+    )
+    records = normalize_prform_records(published_records, top_k=top_k)
 
     _write_csv(records, output_dir / "predictions.csv", top_k)
     _write_profiles_h5(records, output_dir / "predictions.h5", top_k)
@@ -44,7 +55,11 @@ def normalize_prform_records(records: list[dict[str, Any]], *, top_k: int) -> li
     normalized: list[dict[str, Any]] = []
     for record in records:
         if _is_legacy_record(record):
-            normalized.append(record)
+            legacy_record = dict(record)
+            legacy_record["strand"] = _normalize_strand(record.get("strand"))
+            legacy_record.setdefault("fwd", None)
+            legacy_record.setdefault("rev", None)
+            normalized.append(legacy_record)
         else:
             normalized.append(_adapt_pypi_record(record, top_k=top_k))
     return normalized
@@ -55,14 +70,8 @@ def _is_legacy_record(record: dict[str, Any]) -> bool:
 
 
 def _adapt_pypi_record(record: dict[str, Any], *, top_k: int) -> dict[str, Any]:
-    no_prf = _track_from_record(record, "no_PRF_prob")
-    minus1 = _track_from_record(record, "minus1_PRF_prob")
-    plus1 = _track_from_record(record, "plus1_PRF_prob")
-    length = int(no_prf.size)
-    if length < 1:
-        raise ValueError("PRForm returned an empty probability track for a non-empty FASTA record.")
-    if minus1.size != length or plus1.size != length:
-        raise ValueError("PRForm returned probability tracks with inconsistent lengths.")
+    payload = _adapt_pypi_view(record, top_k=top_k)
+    length = int(payload["cal_probs_3"].shape[1])
 
     try:
         reported_length = int(record.get("length", length))
@@ -73,12 +82,41 @@ def _adapt_pypi_record(record: dict[str, Any], *, top_k: int) -> dict[str, Any]:
             f"PRForm returned length {reported_length} but probability tracks contain {length} positions."
         )
 
+    return {
+        "accession_id": str(record.get("accession_id", "")),
+        "length": length,
+        "strand": _normalize_strand(record.get("strand")),
+        **payload,
+        "fwd": _adapt_optional_pypi_view(record.get("fwd"), top_k=top_k, expected_length=length),
+        "rev": _adapt_optional_pypi_view(record.get("rev"), top_k=top_k, expected_length=length),
+    }
+
+
+def _adapt_optional_pypi_view(raw_view: Any, *, top_k: int, expected_length: int) -> dict[str, Any] | None:
+    if raw_view is None:
+        return None
+    if not isinstance(raw_view, dict):
+        raise ValueError("PRForm returned an invalid strand view.")
+    view = _adapt_pypi_view(raw_view, top_k=top_k)
+    if int(view["cal_probs_3"].shape[1]) != expected_length:
+        raise ValueError("PRForm returned strand views with inconsistent track lengths.")
+    return view
+
+
+def _adapt_pypi_view(record: dict[str, Any], *, top_k: int) -> dict[str, Any]:
+    no_prf = _track_from_record(record, "no_PRF_prob")
+    minus1 = _track_from_record(record, "minus1_PRF_prob")
+    plus1 = _track_from_record(record, "plus1_PRF_prob")
+    length = int(no_prf.size)
+    if length < 1:
+        raise ValueError("PRForm returned an empty probability track for a non-empty FASTA record.")
+    if minus1.size != length or plus1.size != length:
+        raise ValueError("PRForm returned probability tracks with inconsistent lengths.")
+
     site_scores = minus1 + plus1
     finite_scores = site_scores[np.isfinite(site_scores)]
     max_site_score = float(np.max(finite_scores)) if finite_scores.size else float("nan")
     return {
-        "accession_id": str(record.get("accession_id", "")),
-        "length": length,
         "cal_probs_3": np.stack((no_prf, minus1, plus1)),
         "flank_minus1": np.full(length, np.nan, dtype=np.float32),
         "flank_plus1": np.full(length, np.nan, dtype=np.float32),
@@ -127,6 +165,8 @@ def _adapt_pypi_peak(raw_peak: Any, minus1: np.ndarray, plus1: np.ndarray) -> di
     return {
         "pos": pos,
         "prob": minus_prob + plus_prob,
+        "minus1_PRF_prob": minus_prob,
+        "plus1_PRF_prob": plus_prob,
         "type": peak_type,
         "flank_minus1": float("nan"),
         "flank_plus1": float("nan"),
@@ -138,6 +178,8 @@ def _empty_peak() -> dict[str, Any]:
     return {
         "pos": -1,
         "prob": float("nan"),
+        "minus1_PRF_prob": float("nan"),
+        "plus1_PRF_prob": float("nan"),
         "type": 0,
         "flank_minus1": float("nan"),
         "flank_plus1": float("nan"),
@@ -152,11 +194,41 @@ def _float_or_nan(value: Any) -> float:
         return float("nan")
 
 
+def _normalize_strand(value: Any) -> str:
+    return "-" if value == "-" else "+"
+
+
+def _has_strand_views(records: list[dict[str, Any]]) -> bool:
+    return any(record.get("fwd") is not None or record.get("rev") is not None for record in records)
+
+
+def _strand_peak_fields(top_k: int) -> list[str]:
+    fields: list[str] = []
+    for prefix in ("fwd", "rev"):
+        for k in range(1, top_k + 1):
+            fields += [
+                f"{prefix}_top{k}_pos",
+                f"{prefix}_top{k}_minus1_PRF_prob",
+                f"{prefix}_top{k}_plus1_PRF_prob",
+                f"{prefix}_top{k}_type",
+            ]
+    return fields
+
+
+def _peaks_for_view(record: dict[str, Any], name: str, top_k: int) -> list[dict[str, Any]]:
+    view = record.get(name)
+    if not isinstance(view, dict):
+        return [_empty_peak() for _ in range(top_k)]
+    peaks = list(view.get("top", []))[:top_k]
+    return peaks + [_empty_peak() for _ in range(max(0, top_k - len(peaks)))]
+
+
 def _write_csv(records: list[dict[str, Any]], path: Path, top_k: int) -> None:
     if not records:
         raise ValueError("No records to write; input FASTA produced no usable sequences.")
 
-    fields = ["accession_id", "length", "sequence_prob"]
+    both_strands = _has_strand_views(records)
+    fields = ["accession_id", "length", "strand", "sequence_prob"]
     for k in range(1, top_k + 1):
         fields += [
             f"top{k}_pos",
@@ -165,6 +237,8 @@ def _write_csv(records: list[dict[str, Any]], path: Path, top_k: int) -> None:
             f"top{k}_flank_minus1",
             f"top{k}_flank_plus1",
         ]
+    if both_strands:
+        fields += _strand_peak_fields(top_k)
 
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
@@ -173,6 +247,7 @@ def _write_csv(records: list[dict[str, Any]], path: Path, top_k: int) -> None:
             row = {
                 "accession_id": record["accession_id"],
                 "length": record["length"],
+                "strand": _normalize_strand(record.get("strand")),
                 "sequence_prob": record["sequence_prob"],
             }
             for k in range(1, top_k + 1):
@@ -182,6 +257,13 @@ def _write_csv(records: list[dict[str, Any]], path: Path, top_k: int) -> None:
                 row[f"top{k}_type"] = peak["type"]
                 row[f"top{k}_flank_minus1"] = peak["flank_minus1"]
                 row[f"top{k}_flank_plus1"] = peak["flank_plus1"]
+            if both_strands:
+                for prefix in ("fwd", "rev"):
+                    for k, peak in enumerate(_peaks_for_view(record, prefix, top_k), start=1):
+                        row[f"{prefix}_top{k}_pos"] = peak["pos"]
+                        row[f"{prefix}_top{k}_minus1_PRF_prob"] = peak["minus1_PRF_prob"]
+                        row[f"{prefix}_top{k}_plus1_PRF_prob"] = peak["plus1_PRF_prob"]
+                        row[f"{prefix}_top{k}_type"] = peak["type"]
             writer.writerow(row)
 
 
@@ -190,11 +272,17 @@ def _write_profiles_h5(records: list[dict[str, Any]], path: Path, top_k: int) ->
     if len(set(accession_ids)) != len(accession_ids):
         raise ValueError("Duplicate FASTA record IDs are not supported in HDF5 output.")
 
+    both_strands = _has_strand_views(records)
     with h5py.File(path, "w") as handle:
         records_group = handle.create_group("records")
         string_dtype = h5py.special_dtype(vlen=str)
         records_group.create_dataset("accession_id", data=np.array(accession_ids, dtype=object), dtype=string_dtype)
         records_group.create_dataset("length", data=np.asarray([record["length"] for record in records], dtype=np.int64))
+        records_group.create_dataset(
+            "strand",
+            data=np.array([_normalize_strand(record.get("strand")) for record in records], dtype=object),
+            dtype=string_dtype,
+        )
         records_group.create_dataset(
             "sequence_prob",
             data=np.asarray([record["sequence_prob"] for record in records], dtype=np.float32),
@@ -211,6 +299,20 @@ def _write_profiles_h5(records: list[dict[str, Any]], path: Path, top_k: int) ->
                     f"top{k}_{key}",
                     data=np.asarray([record["top"][k - 1][key] for record in records], dtype=dtype),
                 )
+        if both_strands:
+            for prefix in ("fwd", "rev"):
+                per_record_peaks = [_peaks_for_view(record, prefix, top_k) for record in records]
+                for k in range(1, top_k + 1):
+                    for key, dtype in [
+                        ("pos", np.int64),
+                        ("minus1_PRF_prob", np.float32),
+                        ("plus1_PRF_prob", np.float32),
+                        ("type", np.int8),
+                    ]:
+                        records_group.create_dataset(
+                            f"{prefix}_top{k}_{key}",
+                            data=np.asarray([peaks[k - 1][key] for peaks in per_record_peaks], dtype=dtype),
+                        )
 
         per_nucleotide_group = handle.create_group("per_nucleotide")
         for record in records:
@@ -219,6 +321,16 @@ def _write_profiles_h5(records: list[dict[str, Any]], path: Path, top_k: int) ->
             record_group.create_dataset("no_PRF_prob", data=calibrated[0].astype(np.float32))
             record_group.create_dataset("minus1_PRF_prob", data=calibrated[1].astype(np.float32))
             record_group.create_dataset("plus1_PRF_prob", data=calibrated[2].astype(np.float32))
+            if both_strands:
+                for name in ("fwd", "rev"):
+                    view = record.get(name)
+                    if not isinstance(view, dict):
+                        continue
+                    view_group = record_group.create_group(name)
+                    view_tracks = view["cal_probs_3"]
+                    view_group.create_dataset("no_PRF_prob", data=view_tracks[0].astype(np.float32))
+                    view_group.create_dataset("minus1_PRF_prob", data=view_tracks[1].astype(np.float32))
+                    view_group.create_dataset("plus1_PRF_prob", data=view_tracks[2].astype(np.float32))
 
 
 def build_results(records: list[dict[str, Any]], job_id: str) -> list[dict[str, Any]]:
@@ -244,6 +356,7 @@ def build_results(records: list[dict[str, Any]], job_id: str) -> list[dict[str, 
             {
                 "accession_id": accession,
                 "length": int(record["length"]),
+                "strand": _normalize_strand(record.get("strand")),
                 "sequence_prob": _safe_float(record["sequence_prob"]),
                 "top_peaks": top_peaks,
                 "tracks_url": f"/api/jobs/{job_id}/records/{accession}/tracks",

@@ -348,6 +348,7 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
         <div className="results-layout">
           <SummaryPanel
             records={results.records}
+            showWinningStrand={Boolean(results.options.both_strands)}
             selectedIndex={selectedRecordIndex}
             onSelect={(index) => {
               setSelectedRecordIndex(index);
@@ -361,6 +362,7 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
             <section className="analysis-pane">
               <TrackPanel
                 record={activeRecord}
+                showWinningStrand={Boolean(results.options.both_strands)}
                 peak={activePeak}
                 position={selectedPosition}
                 shift={selectedShift}
@@ -395,18 +397,26 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
           <p>The worker will move through validation, PRForm inference, annotation, and packaging.</p>
         </section>
       )}
-      {viewRecord ? <RecordDetailsModal record={viewRecord} onClose={() => setViewRecordIndex(null)} /> : null}
+      {viewRecord ? (
+        <RecordDetailsModal
+          record={viewRecord}
+          showWinningStrand={Boolean(results?.options.both_strands)}
+          onClose={() => setViewRecordIndex(null)}
+        />
+      ) : null}
     </main>
   );
 }
 
 function SummaryPanel({
   records,
+  showWinningStrand,
   selectedIndex,
   onSelect,
   onView
 }: {
   records: RecordResult[];
+  showWinningStrand: boolean;
   selectedIndex: number;
   onSelect: (index: number) => void;
   onView: (index: number) => void;
@@ -446,6 +456,7 @@ function SummaryPanel({
                   ) : (
                     <strong>None</strong>
                   )}
+                  {showWinningStrand ? <span>winning strand {record.strand ?? "+"}</span> : null}
                 </div>
               </div>
 
@@ -463,6 +474,7 @@ function SummaryPanel({
 
 function TrackPanel({
   record,
+  showWinningStrand,
   peak,
   position,
   shift,
@@ -475,6 +487,7 @@ function TrackPanel({
   onSelectedBlockChange
 }: {
   record: RecordResult;
+  showWinningStrand: boolean;
   peak: Peak;
   position: number;
   shift: -1 | 1;
@@ -661,12 +674,20 @@ function TrackPanel({
     [features, record.accession_id, view, trackRight]
   );
   const productContextOptions = useMemo(
-    () => productContextOptionsAtPosition(features, record.accession_id, position),
-    [features, record.accession_id, position]
+    () => productContextOptionsAtPosition(features, record.accession_id, position, record.strand ?? "+"),
+    [features, record.accession_id, position, record.strand]
   );
   const productRows = useMemo(
-    () => computeFrameshiftProducts(sequence, position, 1000, features, record.accession_id, productContextKey),
-    [sequence, position, features, record.accession_id, productContextKey]
+    () => computeFrameshiftProducts(
+      sequence,
+      position,
+      1000,
+      features,
+      record.accession_id,
+      productContextKey,
+      record.strand ?? "+"
+    ),
+    [sequence, position, features, record.accession_id, productContextKey, record.strand]
   );
   const showZoomedCodons = productRows.ready
     && markerInView
@@ -819,6 +840,7 @@ function TrackPanel({
         <div className="track-tools">
           <span className="track-range-pill">
             view {view.start.toLocaleString()}-{view.end.toLocaleString()} / genome {record.length.toLocaleString()} nt
+            {showWinningStrand ? ` · winning strand ${record.strand ?? "+"}` : ""}
           </span>
           <button type="button" onClick={() => setView(zoomView(view, record.length, 0.65))}>Zoom in</button>
           <button type="button" onClick={() => setView(zoomView(view, record.length, 1.45))}>Zoom out</button>
@@ -1052,7 +1074,15 @@ function TrackPanel({
   );
 }
 
-function RecordDetailsModal({ record, onClose }: { record: RecordResult; onClose: () => void }) {
+function RecordDetailsModal({
+  record,
+  showWinningStrand,
+  onClose,
+}: {
+  record: RecordResult;
+  showWinningStrand: boolean;
+  onClose: () => void;
+}) {
   const [tracks, setTracks] = useState<TrackBundle | null>(null);
   const [tracksLoading, setTracksLoading] = useState(false);
   const [tracksError, setTracksError] = useState<string | null>(null);
@@ -1121,6 +1151,12 @@ function RecordDetailsModal({ record, onClose }: { record: RecordResult; onClose
             <span>PRF Probability</span>
             <strong>{formatProbabilityDetail(record.sequence_prob)}</strong>
           </div>
+          {showWinningStrand ? (
+            <div>
+              <span>Winning Strand</span>
+              <strong>{record.strand ?? "+"}</strong>
+            </div>
+          ) : null}
         </div>
 
         <h3>Top Predictions</h3>
@@ -1922,8 +1958,16 @@ function FrameshiftPanel({
   }, [record.annotations.annotation_url]);
 
   const products = useMemo(
-    () => computeFrameshiftProducts(sequence, position, windowNt, features, record.accession_id, productContextKey),
-    [sequence, position, windowNt, features, record.accession_id, productContextKey]
+    () => computeFrameshiftProducts(
+      sequence,
+      position,
+      windowNt,
+      features,
+      record.accession_id,
+      productContextKey,
+      record.strand ?? "+"
+    ),
+    [sequence, position, windowNt, features, record.accession_id, productContextKey, record.strand]
   );
   const product = products.byShift[shift];
 
@@ -2533,7 +2577,8 @@ function computeFrameshiftProducts(
   searchWindow: number,
   features: AnnotationFeature[] = [],
   accessionId = "",
-  productContextKey = AUTO_PRODUCT_CONTEXT_KEY
+  productContextKey = AUTO_PRODUCT_CONTEXT_KEY,
+  preferredStrand: "+" | "-" = "+"
 ): ProductSet {
   const seq = sequence.toUpperCase().replaceAll("U", "T");
   if (!seq) {
@@ -2541,7 +2586,13 @@ function computeFrameshiftProducts(
   }
   const slip0 = clamp(pos1 - 1, 0, seq.length - 1);
 
-  const resolvedContext = resolveAnnotatedProductContext(features, accessionId, pos1, productContextKey);
+  const resolvedContext = resolveAnnotatedProductContext(
+    features,
+    accessionId,
+    pos1,
+    productContextKey,
+    preferredStrand
+  );
   const annotatedContext = resolvedContext.feature;
   const hasAnnotatedCodingFeatures = featuresForRecord(features, accessionId).some((feature) => isCodingFeature(feature));
   if (!annotatedContext && hasAnnotatedCodingFeatures) {
@@ -2552,6 +2603,10 @@ function computeFrameshiftProducts(
 
   if (annotatedContext && annotatedContext.strand === "-") {
     return computeMinusStrandFrameshiftProducts(seq, slip0, annotatedContext, useJoinedContext);
+  }
+
+  if (!annotatedContext && preferredStrand === "-") {
+    return computeHeuristicMinusStrandFrameshiftProducts(seq, slip0, searchWindow);
   }
 
   const heuristicStart = findContainingOrfStart(seq, slip0, searchWindow);
@@ -2690,6 +2745,64 @@ function computeMinusStrandFrameshiftProducts(
   };
 }
 
+function computeHeuristicMinusStrandFrameshiftProducts(
+  seq: string,
+  slip0: number,
+  searchWindow: number
+): ProductSet {
+  const rcSeq = reverseComplement(seq);
+  const rcSlip0 = seq.length - 1 - slip0;
+  const rcOrfStart0 = findContainingOrfStart(rcSeq, rcSlip0, searchWindow);
+  if (rcOrfStart0 < 0) {
+    return emptyProductSet(`No upstream ORF found within ${searchWindow.toLocaleString()} nt on the - strand.`);
+  }
+
+  const noShift = translateToStop(rcSeq.slice(rcOrfStart0));
+  const rcNoShiftEnd0 = rcOrfStart0 + noShift.aa.length * 3;
+  const contextStart0 = Math.max(0, seq.length - rcNoShiftEnd0);
+  const contextEnd0 = Math.min(seq.length, seq.length - rcOrfStart0);
+  const upstream = translate(rcSeq.slice(rcOrfStart0, rcSlip0), false);
+  const contextLabel = "upstream ORF (- strand)";
+  const orfStart1 = seq.length - rcOrfStart0;
+
+  const buildShiftProduct = (nextShift: -1 | 1): ShiftProduct => {
+    const downstreamStartRc0 = clamp(rcSlip0 + nextShift + 1, 0, rcSeq.length - 1);
+    const downstreamResult = translateToStop(rcSeq.slice(downstreamStartRc0));
+    const downstreamEndRc0 = downstreamStartRc0 + downstreamResult.aa.length * 3;
+    const downstreamStart0 = Math.max(0, seq.length - downstreamEndRc0);
+    const downstreamEnd0 = Math.min(seq.length, seq.length - downstreamStartRc0);
+    return {
+      shift: nextShift,
+      upstream,
+      downstream: downstreamResult.aa,
+      fusion: `${upstream}|${downstreamResult.aa}`,
+      stopMessage: downstreamResult.hitStop ? "Stopped at the next in-frame stop codon." : "No stop codon before end of sequence.",
+      upstreamMeta: `ORF start near nt ${orfStart1}; strand -; upstream ${upstream.length.toLocaleString()} aa; downstream starts at nt ${downstreamEnd0}.`,
+      downstreamStart0,
+      downstreamEnd0,
+      hitStop: downstreamResult.hitStop,
+    };
+  };
+
+  return {
+    ready: true,
+    message: "",
+    strand: "-",
+    orfStart0: contextStart0,
+    noShiftEnd0: contextEnd0,
+    displayOrfStart0: contextStart0,
+    displayNoShiftEnd0: contextEnd0,
+    slip0,
+    noShiftAa: noShift.aa,
+    contextLabel,
+    contextSource: "orf-search",
+    byShift: {
+      [-1]: buildShiftProduct(-1),
+      [1]: buildShiftProduct(1),
+    },
+  };
+}
+
 function emptyProductSet(message: string): ProductSet {
   const emptyShift = (shift: -1 | 1): ShiftProduct => ({
     shift,
@@ -2722,20 +2835,31 @@ function emptyProductSet(message: string): ProductSet {
   };
 }
 
-function productContextOptionsAtPosition(features: AnnotationFeature[], accessionId: string, position: number): ProductContextOption[] {
-  return productContextCandidatesAtPosition(features, accessionId, position).map((feature) => ({
+function productContextOptionsAtPosition(
+  features: AnnotationFeature[],
+  accessionId: string,
+  position: number,
+  preferredStrand: "+" | "-" = "+"
+): ProductContextOption[] {
+  return productContextCandidatesAtPosition(features, accessionId, position, preferredStrand).map((feature) => ({
     key: featureIdentity(feature),
     label: productContextOptionLabel(feature),
     feature,
   }));
 }
 
-function productContextCandidatesAtPosition(features: AnnotationFeature[], accessionId: string, position: number) {
+function productContextCandidatesAtPosition(
+  features: AnnotationFeature[],
+  accessionId: string,
+  position: number,
+  preferredStrand: "+" | "-" = "+"
+) {
   return featuresForRecord(features, accessionId)
     .filter((feature) => isCodingFeature(feature))
     .filter((feature) => feature.start <= position && feature.end >= position)
     .sort((a, b) => (
-      productContextRank(a, position) - productContextRank(b, position)
+      productStrandRank(a, preferredStrand) - productStrandRank(b, preferredStrand)
+      || productContextRank(a, position) - productContextRank(b, position)
       || productTypeRank(a) - productTypeRank(b)
       || productContextTransitionRank(a) - productContextTransitionRank(b)
       || featureLengthNt(b) - featureLengthNt(a)
@@ -2747,9 +2871,10 @@ function resolveAnnotatedProductContext(
   features: AnnotationFeature[],
   accessionId: string,
   position: number,
-  productContextKey = AUTO_PRODUCT_CONTEXT_KEY
+  productContextKey = AUTO_PRODUCT_CONTEXT_KEY,
+  preferredStrand: "+" | "-" = "+"
 ) {
-  const candidates = productContextCandidatesAtPosition(features, accessionId, position);
+  const candidates = productContextCandidatesAtPosition(features, accessionId, position, preferredStrand);
   if (productContextKey !== AUTO_PRODUCT_CONTEXT_KEY) {
     const selected = candidates.find((feature) => featureIdentity(feature) === productContextKey);
     if (selected) return { feature: selected, explicit: true };
@@ -2828,6 +2953,12 @@ function featureContextEnd(feature: AnnotationFeature) {
 
 function productContextRank(feature: AnnotationFeature, position: number) {
   return feature.start < position && feature.end > position ? 0 : 1;
+}
+
+function productStrandRank(feature: AnnotationFeature, preferredStrand: "+" | "-") {
+  if (feature.strand === preferredStrand) return 0;
+  if (feature.strand === "+" || feature.strand === "-") return 1;
+  return 2;
 }
 
 function productContextTransitionRank(feature: AnnotationFeature) {

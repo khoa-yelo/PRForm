@@ -157,7 +157,12 @@ def process_job(job_id: str) -> None:
         _log_job_start(job, fasta_path, output_dir)
 
         _set_status(db, job, JobState.running, "running prform", 30)
-        records = run_prform(fasta_path, output_dir, job.top_k)
+        records = run_prform(
+            fasta_path,
+            output_dir,
+            job.top_k,
+            both_strands=bool(job.options.get("both_strands", False)),
+        )
         _log_prediction_summary(records, phase="model")
 
         annotation_gff = output_dir / "annotation.gff" if (output_dir / "annotation.gff").exists() else None
@@ -215,7 +220,17 @@ def process_job(job_id: str) -> None:
 
         _set_status(db, job, JobState.running, "packaging results", 90)
         peaks_by_record = {record["accession_id"]: record["top"] for record in records}
-        seed_prf_products(fasta_path, annotation_gff, output_dir, peaks_by_record)
+        strands_by_record = {
+            record["accession_id"]: "-" if record.get("strand") == "-" else "+"
+            for record in records
+        }
+        seed_prf_products(
+            fasta_path,
+            annotation_gff,
+            output_dir,
+            peaks_by_record,
+            strands_by_record,
+        )
         LOGGER.info(
             "PRF product artifacts prepared public_id=%s manifest_exists=%s manifest_bytes=%s",
             job.public_id,

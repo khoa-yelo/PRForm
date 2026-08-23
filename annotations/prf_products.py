@@ -245,6 +245,12 @@ def main():
     parser.add_argument("-o", "--output", required=True, help="Output FASTA of fusion proteins.")
     parser.add_argument("--output-tsv", default=None, help="Output TSV summary table.")
     parser.add_argument("--table", type=int, default=1, help="NCBI translation table (default: 1).")
+    parser.add_argument(
+        "--strand",
+        choices=("+", "-"),
+        default=None,
+        help="Only use annotations on this strand (default: consider both).",
+    )
 
     gene_group = parser.add_mutually_exclusive_group(required=True)
     gene_group.add_argument("--gff", help="GFF3 file with CDS/gene annotations.")
@@ -279,6 +285,8 @@ def main():
 
     if not genes:
         sys.exit("Error: no genes/ORFs loaded from annotation file.")
+    if args.strand is not None:
+        genes = [gene for gene in genes if gene.strand == args.strand]
 
     # Filter requested shifts
     requested = {s.strip() for s in args.shifts.split(",")}

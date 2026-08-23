@@ -141,8 +141,13 @@ def apply_annotated_prf_sites(records: list[dict[str, Any]], gff_path: Path | No
         if not sites:
             continue
 
-        curated = sites[:top_k]
+        winner_strand = "-" if record.get("strand") == "-" else "+"
+        matching_sites = [site for site in sites if site.get("strand") == winner_strand]
+        selected_strand = winner_strand if matching_sites else str(sites[0].get("strand", "+"))
+        strand_sites = matching_sites or [site for site in sites if site.get("strand") == selected_strand]
+        curated = strand_sites[:top_k]
         record["top"] = curated + [_empty_peak() for _ in range(max(0, top_k - len(curated)))]
+        record["strand"] = "-" if selected_strand == "-" else "+"
         record["sequence_prob"] = max(float(record.get("sequence_prob") or 0), max(float(site["prob"]) for site in sites))
         changed = True
 
@@ -190,18 +195,26 @@ def annotated_prf_sites_from_gff(gff_path: Path) -> dict[str, list[dict[str, Any
         )
 
     sites_by_record: dict[str, list[dict[str, Any]]] = {}
-    seen: set[tuple[str, int, int]] = set()
+    seen: set[tuple[str, str, int, int]] = set()
     for (seqid, strand, _), segments in groups.items():
-        if strand != "+" or len(segments) < 2:
+        if strand not in {"+", "-"} or len(segments) < 2:
             continue
-        ordered = sorted(segments, key=lambda item: (item["start"], item["end"]))
+        ordered = sorted(
+            segments,
+            key=lambda item: (item["start"], item["end"]),
+            reverse=strand == "-",
+        )
         for upstream, downstream in zip(ordered, ordered[1:]):
-            offset = int(downstream["start"]) - (int(upstream["end"]) + 1)
+            if strand == "+":
+                offset = int(downstream["start"]) - int(upstream["end"]) - 1
+                pos = int(upstream["end"])
+            else:
+                offset = int(upstream["start"]) - int(downstream["end"]) - 1
+                pos = int(upstream["start"])
             if offset == 0:
                 continue
             shift = -1 if offset < 0 else 1
-            pos = int(upstream["end"])
-            key = (seqid, pos, shift)
+            key = (seqid, strand, pos, shift)
             if key in seen:
                 continue
             seen.add(key)
@@ -213,6 +226,7 @@ def annotated_prf_sites_from_gff(gff_path: Path) -> dict[str, list[dict[str, Any
                     "flank_minus1": 1.0 if shift == -1 else 0.0,
                     "flank_plus1": 1.0 if shift == 1 else 0.0,
                     "source": "gff_ribosomal_slippage",
+                    "strand": strand,
                     "feature": upstream["product"],
                 }
             )
@@ -239,7 +253,13 @@ def _safe_int(value: str) -> int | None:
         return None
 
 
-def seed_prf_products(fasta_path: Path, gff_path: Path | None, output_dir: Path, peaks_by_record: dict[str, list[dict]]) -> Path | None:
+def seed_prf_products(
+    fasta_path: Path,
+    gff_path: Path | None,
+    output_dir: Path,
+    peaks_by_record: dict[str, list[dict]],
+    strands_by_record: dict[str, str] | None = None,
+) -> Path | None:
     """Generate initial product TSV/FASTA for top peaks when annotations are available."""
     if gff_path is None or not gff_path.exists():
         return None
@@ -274,6 +294,8 @@ def seed_prf_products(fasta_path: Path, gff_path: Path | None, output_dir: Path,
                 "--output-tsv",
                 str(out_tsv),
             ]
+            if strands_by_record is not None:
+                cmd += ["--strand", "-" if strands_by_record.get(accession) == "-" else "+"]
             result = subprocess.run(cmd, capture_output=True, text=True, check=False)
             summaries.append(
                 {

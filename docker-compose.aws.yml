@@ -23,12 +23,24 @@ x-prform-common: &prform-common
     - artifacts-data:/app/var/artifacts
     - temp-data:/app/var/tmp
   depends_on:
+    storage-init:
+      condition: service_completed_successfully
     postgres:
       condition: service_healthy
     redis:
       condition: service_healthy
 
 services:
+  storage-init:
+    image: prform-web:local
+    pull_policy: never
+    user: "0:0"
+    restart: "no"
+    command: ["sh", "-c", "mkdir -p /app/var/artifacts /app/var/tmp && chown -R 57439:57439 /app/var/artifacts /app/var/tmp"]
+    volumes:
+      - artifacts-data:/app/var/artifacts
+      - temp-data:/app/var/tmp
+
   api:
     <<: *prform-common
     build:

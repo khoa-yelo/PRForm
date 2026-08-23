@@ -5,6 +5,7 @@ export type JobOptions = {
   submission_mode: "predict" | "annotated";
   run_prokka: boolean;
   run_six_frame: boolean;
+  both_strands?: boolean;
   top_k: number;
 };
 
@@ -33,6 +34,7 @@ export type Peak = {
 export type RecordResult = {
   accession_id: string;
   length: number;
+  strand?: "+" | "-";
   sequence_prob: number | null;
   top_peaks: Peak[];
   tracks_url: string;

@@ -14,6 +14,7 @@ export function UploadForm() {
   const [fastaText, setFastaText] = useState("");
   const [runProkka, setRunProkka] = useState(true);
   const [runSixFrame, setRunSixFrame] = useState(true);
+  const [bothStrands, setBothStrands] = useState(false);
   const [topK, setTopK] = useState(3);
   const [status, setStatus] = useState(DEFAULT_STATUS);
   const [submitting, setSubmitting] = useState(false);
@@ -125,6 +126,7 @@ export function UploadForm() {
           submission_mode: annotationFile ? "annotated" : "predict",
           run_prokka: annotationFile ? false : runProkka,
           run_six_frame: runSixFrame,
+          both_strands: bothStrands,
           top_k: topK,
         })
       );
@@ -228,6 +230,10 @@ export function UploadForm() {
           <label className="check-row">
             <input type="checkbox" checked={runSixFrame} onChange={(event) => setRunSixFrame(event.target.checked)} />
             <span>Generate 6-frame translation</span>
+          </label>
+          <label className="check-row">
+            <input type="checkbox" checked={bothStrands} onChange={(event) => setBothStrands(event.target.checked)} />
+            <span>Score both strands (about 2× runtime)</span>
           </label>
           <label className="range-row" htmlFor="top-k">
             <span>Top-K peaks</span>
