@@ -185,8 +185,8 @@ type CodonFrameRow = {
   detail: string;
   shift?: -1 | 1;
   selected: boolean;
+  siteCodonComplete: boolean;
   startLabel: string;
-  centerLabel: string;
   endLabel: string;
   cells: CodonCell[];
 };
@@ -257,6 +257,7 @@ const FEATURE_LABEL_PADDING = 10;
 const POSITION_STEP_NT = 3;
 const AUTO_PRODUCT_CONTEXT_KEY = "auto";
 const CODON_ZOOM_MAX_NT = 180;
+const MIN_SIX_FRAME_ORF_NT = 75;
 
 const CODON_TABLE: Record<string, string> = {
   TTT: "F", TTC: "F", TTA: "L", TTG: "L", TCT: "S", TCC: "S", TCA: "S", TCG: "S",
@@ -426,7 +427,9 @@ function SummaryPanel({
       <h2>Records</h2>
       <div className="record-list">
         {records.map((record, index) => {
-          const top = record.top_peaks[0];
+          const validPeaks = record.top_peaks.filter(isValidPeak);
+          const top = validPeaks[0];
+          const noPrfCall = validPeaks.length > 0 && !validPeaks.some(isPrfCall);
           return (
             <article key={record.accession_id} className={index === selectedIndex ? "record-card selected-record-card" : "record-card"}>
               <div className="record-card-main">
@@ -447,11 +450,22 @@ function SummaryPanel({
                   <span className="probability-raw">{formatProb(record.sequence_prob)}</span>
                 </div>
                 <div className="record-metric">
-                  <span className="record-label">Top Predicted Site</span>
-                  {top ? (
+                  <span className="record-label">
+                    {noPrfCall ? "Prediction Result" : top?.type === 0 ? "Top Ranked Candidate" : "Top Predicted Site"}
+                  </span>
+                  {noPrfCall ? (
+                    <>
+                      <strong>No PRF predicted</strong>
+                      <span>{validPeaks.length} ranked {validPeaks.length === 1 ? "position" : "positions"} classified type 0</span>
+                    </>
+                  ) : top ? (
                     <>
                       <strong>pos {top.pos.toLocaleString()}</strong>
-                      <span>shift {labelType(top.type)} / site {formatPercent(top.prob)}</span>
+                      <span>
+                        {top.type === 0
+                          ? `no PRF / score ${formatPercent(top.prob)}`
+                          : `shift ${labelType(top.type)} / site ${formatPercent(top.prob)}`}
+                      </span>
                     </>
                   ) : (
                     <strong>None</strong>
@@ -665,6 +679,11 @@ function TrackPanel({
   const minimapHandleX = TRACK_LEFT + ((view.start - 1) / Math.max(1, record.length - 1)) * trackWidth;
   const minimapHandleWidth = Math.max(10, ((view.end - view.start + 1) / record.length) * trackWidth);
   const activeSixFrame = sixFrame ? getSixFrameRecord(sixFrame, record.accession_id) : null;
+  const qualifyingOrfCount = activeSixFrame
+    ? Object.values(activeSixFrame.frames).reduce((count, frame) => count + frame.orfs.length, 0)
+    : null;
+  const validPeaks = record.top_peaks.filter(isValidPeak);
+  const noPrfCall = validPeaks.length > 0 && !validPeaks.some(isPrfCall);
   const visibleSixFrame = useMemo(
     () => buildVisibleSixFrame(activeSixFrame, view, trackRight),
     [activeSixFrame, view, trackRight]
@@ -847,6 +866,25 @@ function TrackPanel({
         </div>
       </div>
       {annotationMessage ? <p className="annotation-note">{annotationMessage}</p> : null}
+      {noPrfCall ? (
+        <div className="prediction-result-note no-prf-result" role="status">
+          <strong>No PRF predicted for this sequence.</strong>
+          <span>
+            PRForm completed successfully; all {validPeaks.length} ranked candidate {validPeaks.length === 1 ? "position was" : "positions were"} classified as type 0 (no frameshift).
+          </span>
+          {qualifyingOrfCount === 0 ? (
+            <span>
+              {record.length < MIN_SIX_FRAME_ORF_NT
+                ? `This ${record.length.toLocaleString()} nt sequence is shorter than the ${MIN_SIX_FRAME_ORF_NT} nt ORF display minimum.`
+                : `No qualifying ORF of at least ${MIN_SIX_FRAME_ORF_NT} nt was found.`}
+              {" DNA/RNA/protein translations and stop codons remain available below."}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      <p className="peak-tabs-label">
+        {noPrfCall ? "Ranked candidate positions (all classified no PRF)" : "Ranked candidate positions"}
+      </p>
       <div className="peak-tabs">
         {record.top_peaks.map((nextPeak, index) => (
           <button
@@ -858,7 +896,9 @@ function TrackPanel({
             <span className="peak-rank">#{nextPeak.rank}</span>
             <span className="peak-main">pos {nextPeak.pos.toLocaleString()}</span>
             <span className="peak-meta">
-              shift {labelType(nextPeak.type)} / site {formatPercent(nextPeak.prob)}
+              {nextPeak.type === 0
+                ? `no PRF / score ${formatPercent(nextPeak.prob)}`
+                : `shift ${labelType(nextPeak.type)} / site ${formatPercent(nextPeak.prob)}`}
             </span>
           </button>
         ))}
@@ -1125,6 +1165,8 @@ function RecordDetailsModal({
   const tracksMessage = tracksLoading
     ? "Loading per-nucleotide probability outputs..."
     : tracksError ?? "Per-nucleotide probability outputs unavailable.";
+  const validPeaks = record.top_peaks.filter(isValidPeak);
+  const noPrfCall = validPeaks.length > 0 && !validPeaks.some(isPrfCall);
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
@@ -1160,7 +1202,14 @@ function RecordDetailsModal({
           ) : null}
         </div>
 
-        <h3>Top Predictions</h3>
+        {noPrfCall ? (
+          <div className="prediction-result-note no-prf-result compact-result-note">
+            <strong>No PRF predicted.</strong>
+            <span>Every ranked candidate position was classified as type 0; the probability tracks are still available below.</span>
+          </div>
+        ) : null}
+
+        <h3>{noPrfCall ? "Ranked Candidate Positions" : "Top Predictions"}</h3>
         <table className="record-detail-table">
           <thead>
             <tr>
@@ -1177,7 +1226,7 @@ function RecordDetailsModal({
               <tr key={`${peak.rank}-${peak.pos}-${peak.type}`}>
                 <td>{peak.rank}</td>
                 <td>{peak.pos.toLocaleString()}</td>
-                <td>{labelType(peak.type)}</td>
+                <td>{peak.type === 0 ? "No PRF" : labelType(peak.type)}</td>
                 <td>{formatProbabilityDetail(peak.prob)}</td>
                 <td>{formatProbabilityDetail(peak.flank_minus1)}</td>
                 <td>{formatProbabilityDetail(peak.flank_plus1)}</td>
@@ -2024,6 +2073,11 @@ function FrameshiftPanel({
           {copyAck ? "Copied" : "Copy protein"}
         </button>
       </div>
+      {peak.type === 0 ? (
+        <p className="exploratory-product-note">
+          This ranked position was classified as no PRF. The controls below are available for exploratory sequence inspection only.
+        </p>
+      ) : null}
       <div className="control-grid">
         <label>
           Position
@@ -2143,15 +2197,41 @@ function CodonFrameView({
   fallbackStrand: "+" | "-";
   onShiftChange: (shift: -1 | 1) => void;
 }) {
+  const scrollerRef = useRef<HTMLDivElement>(null);
   const rows = useMemo(
-    () => buildCodonFrameRows(sequence, products, shift, position, fallbackStrand),
-    [sequence, products, shift, position, fallbackStrand]
+    () => buildCodonFrameRows(sequence, products, shift, position, fallbackStrand, view),
+    [sequence, products, shift, position, fallbackStrand, view.start, view.end]
   );
-
-  if (rows.length === 0) return null;
-
   const strand = products.ready ? products.strand : fallbackStrand;
   const site = products.ready ? products.slip0 + 1 : position;
+  const incompleteRelevantFrames = rows.filter(
+    (row) => (row.key === "zero" || row.selected) && !row.siteCodonComplete
+  );
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || rows.length === 0) return;
+
+    const selectedSite = scroller.querySelector<HTMLElement>(".selected-codon-frame .codon-site")
+      ?? scroller.querySelector<HTMLElement>(".codon-site");
+    if (selectedSite) {
+      const scrollerRect = scroller.getBoundingClientRect();
+      const siteRect = selectedSite.getBoundingClientRect();
+      scroller.scrollLeft = Math.max(
+        0,
+        scroller.scrollLeft + siteRect.left - scrollerRect.left + siteRect.width / 2 - scroller.clientWidth / 2
+      );
+      return;
+    }
+
+    const viewWidth = Math.max(1, view.end - view.start);
+    const siteRatio = strand === "+"
+      ? (site - view.start) / viewWidth
+      : (view.end - site) / viewWidth;
+    scroller.scrollLeft = clamp(siteRatio, 0, 1) * Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+  }, [rows, site, strand, view.start, view.end]);
+
+  if (rows.length === 0) return null;
 
   return (
     <div className="codon-view" aria-label="Zoomed DNA, RNA, and protein translation around selected site">
@@ -2160,65 +2240,71 @@ function CodonFrameView({
           <h3>Codon View</h3>
           <p>Each codon column shows DNA, RNA, then translated protein.</p>
           {!products.ready ? <p className="codon-view-note">No upstream ORF was found; showing sequence-relative frames.</p> : null}
+          {incompleteRelevantFrames.length > 0 ? (
+            <p className="codon-view-note">
+              The selected position is in an incomplete terminal codon for {incompleteRelevantFrames.map((row) => row.label).join(" and ")}; only complete codons are translated.
+            </p>
+          ) : null}
         </div>
         <span>
           view {view.start.toLocaleString()}-{view.end.toLocaleString()} · {strand} strand, site {site.toLocaleString()}
         </span>
       </div>
-      <div className="codon-frame-list">
-        {rows.map((row) => {
-          const selectable = row.shift === -1 || row.shift === 1;
-          return (
-            <div
-              key={row.key}
-              className={[
-                "codon-frame-row",
-                selectable ? "selectable-codon-frame" : "",
-                row.selected ? "selected-codon-frame" : "",
-              ].filter(Boolean).join(" ")}
-              role={selectable ? "button" : undefined}
-              tabIndex={selectable ? 0 : undefined}
-              aria-pressed={selectable ? row.selected : undefined}
-              onClick={selectable ? () => onShiftChange(row.shift as -1 | 1) : undefined}
-              onKeyDown={selectable ? (event) => {
-                if (event.key !== "Enter" && event.key !== " ") return;
-                event.preventDefault();
-                onShiftChange(row.shift as -1 | 1);
-              } : undefined}
-            >
-              <div className="codon-frame-label">
-                <strong>{row.label}</strong>
-                <span>{row.detail}</span>
-              </div>
-              <div className="codon-row-body">
-                <div className="codon-ruler" aria-hidden="true">
-                  <span>{row.startLabel}</span>
-                  <span>{row.centerLabel}</span>
-                  <span>{row.endLabel}</span>
+      <div ref={scrollerRef} className="codon-frame-scroller">
+        <div className="codon-frame-list">
+          {rows.map((row) => {
+            const selectable = row.shift === -1 || row.shift === 1;
+            return (
+              <div
+                key={row.key}
+                className={[
+                  "codon-frame-row",
+                  selectable ? "selectable-codon-frame" : "",
+                  row.selected ? "selected-codon-frame" : "",
+                ].filter(Boolean).join(" ")}
+                role={selectable ? "button" : undefined}
+                tabIndex={selectable ? 0 : undefined}
+                aria-pressed={selectable ? row.selected : undefined}
+                onClick={selectable ? () => onShiftChange(row.shift as -1 | 1) : undefined}
+                onKeyDown={selectable ? (event) => {
+                  if (event.key !== "Enter" && event.key !== " ") return;
+                  event.preventDefault();
+                  onShiftChange(row.shift as -1 | 1);
+                } : undefined}
+              >
+                <div className="codon-frame-label">
+                  <strong>{row.label}</strong>
+                  <span>{row.detail}</span>
                 </div>
-                <div className="codon-strip">
-                  {row.cells.map((cell) => (
-                    <div
-                      key={cell.key}
-                      className={[
-                        "codon-cell",
-                        cell.isSite ? "codon-site" : "",
-                        cell.isTranslationStart ? "codon-translation-start" : "",
-                        cell.isStop ? "codon-stop" : "",
-                      ].filter(Boolean).join(" ")}
-                      title={`${cell.coordLabel}: DNA ${cell.dna}, RNA ${cell.rna}, amino acid ${cell.aa}`}
-                    >
-                      <span className="codon-coord">{cell.relativeLabel}</span>
-                      <span className="codon-dna">{cell.dna}</span>
-                      <span className="codon-rna">{cell.rna}</span>
-                      <span className="codon-aa">{cell.aa}</span>
-                    </div>
-                  ))}
+                <div className="codon-row-body">
+                  <div className="codon-ruler" aria-hidden="true">
+                    <span>{row.startLabel}</span>
+                    <span>{row.endLabel}</span>
+                  </div>
+                  <div className="codon-strip">
+                    {row.cells.map((cell) => (
+                      <div
+                        key={cell.key}
+                        className={[
+                          "codon-cell",
+                          cell.isSite ? "codon-site" : "",
+                          cell.isTranslationStart ? "codon-translation-start" : "",
+                          cell.isStop ? "codon-stop" : "",
+                        ].filter(Boolean).join(" ")}
+                        title={`${cell.coordLabel}: DNA ${cell.dna}, RNA ${cell.rna}, amino acid ${cell.aa}`}
+                      >
+                        <span className="codon-coord">{cell.relativeLabel}</span>
+                        <span className="codon-dna">{cell.dna}</span>
+                        <span className="codon-rna">{cell.rna}</span>
+                        <span className="codon-aa">{cell.aa}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
     </div>
   );
@@ -2329,7 +2415,8 @@ function buildCodonFrameRows(
   products: ProductSet,
   shift: -1 | 1,
   position1: number,
-  fallbackStrand: "+" | "-"
+  fallbackStrand: "+" | "-",
+  view: ViewWindow
 ): CodonFrameRow[] {
   const seq = sequence.toUpperCase().replaceAll("U", "T").replace(/[^ACGTN]/g, "N");
   if (!seq) return [];
@@ -2353,6 +2440,15 @@ function buildCodonFrameRows(
         ? seq.length - product.downstreamEnd0
         : product.downstreamStart0
       : slipOriented0 + nextShift + 1;
+    const cells = buildCodonCells({
+      orientedSeq,
+      originalLength: seq.length,
+      strand,
+      centerCodonStart0: shiftedStartOriented0,
+      siteOriented0: slipOriented0,
+      translationStartOriented0: shiftedStartOriented0,
+      view,
+    });
     return {
       key: `shifted-${nextShift}`,
       label: `${nextShift > 0 ? "+" : ""}${nextShift} frame`,
@@ -2361,17 +2457,21 @@ function buildCodonFrameRows(
         : nextShift === shift ? "selected sequence-relative frame; no upstream ORF" : "alternate sequence-relative frame; no upstream ORF",
       shift: nextShift,
       selected: nextShift === shift,
-      ...codonRowRuler(shiftedStartOriented0, seq.length, strand, "shift start"),
-      cells: buildCodonCells({
-        orientedSeq,
-        originalLength: seq.length,
-        strand,
-        centerCodonStart0: shiftedStartOriented0,
-        siteOriented0: slipOriented0,
-        translationStartOriented0: shiftedStartOriented0,
-      }),
+      siteCodonComplete: isCompleteCodonAtPosition(shiftedStartOriented0, slipOriented0, seq.length),
+      ...codonRowRuler(cells),
+      cells,
     };
   };
+
+  const zeroCells = buildCodonCells({
+    orientedSeq,
+    originalLength: seq.length,
+    strand,
+    centerCodonStart0: zeroCodonStart0,
+    siteOriented0: slipOriented0,
+    translationStartOriented0: products.ready ? contextStartOriented0 : zeroCodonStart0,
+    view,
+  });
 
   return [
     {
@@ -2379,15 +2479,9 @@ function buildCodonFrameRows(
       label: "0 frame",
       detail: products.ready ? "coding context before frameshift" : "sequence-relative frame; no upstream ORF",
       selected: false,
-      ...codonRowRuler(zeroCodonStart0, seq.length, strand, "site"),
-      cells: buildCodonCells({
-        orientedSeq,
-        originalLength: seq.length,
-        strand,
-        centerCodonStart0: zeroCodonStart0,
-        siteOriented0: slipOriented0,
-        translationStartOriented0: products.ready ? contextStartOriented0 : zeroCodonStart0,
-      }),
+      siteCodonComplete: isCompleteCodonAtPosition(zeroCodonStart0, slipOriented0, seq.length),
+      ...codonRowRuler(zeroCells),
+      cells: zeroCells,
     },
     shiftedRow(-1),
     shiftedRow(1),
@@ -2399,12 +2493,15 @@ function codonStartForPosition(frameStart0: number, position0: number) {
   return frameStart0 + Math.floor(offset / 3) * 3;
 }
 
-function codonRowRuler(centerCodonStart0: number, originalLength: number, strand: "+" | "-", centerLabel: string) {
-  const flankCodons = 5;
+function isCompleteCodonAtPosition(frameStart0: number, position0: number, sequenceLength: number) {
+  const codonStart0 = frameStart0 + Math.floor((position0 - frameStart0) / 3) * 3;
+  return codonStart0 >= 0 && codonStart0 + 3 <= sequenceLength;
+}
+
+function codonRowRuler(cells: CodonCell[]) {
   return {
-    startLabel: codonCoordinateLabel(centerCodonStart0 - flankCodons * 3, originalLength, strand),
-    centerLabel,
-    endLabel: codonCoordinateLabel(centerCodonStart0 + flankCodons * 3, originalLength, strand),
+    startLabel: cells[0]?.coordLabel ?? "",
+    endLabel: cells[cells.length - 1]?.coordLabel ?? "",
   };
 }
 
@@ -2415,6 +2512,7 @@ function buildCodonCells({
   centerCodonStart0,
   siteOriented0,
   translationStartOriented0,
+  view,
 }: {
   orientedSeq: string;
   originalLength: number;
@@ -2422,13 +2520,16 @@ function buildCodonCells({
   centerCodonStart0: number;
   siteOriented0: number;
   translationStartOriented0: number;
+  view: ViewWindow;
 }): CodonCell[] {
   const cells: CodonCell[] = [];
-  const flankCodons = 5;
-  const firstCodonStart0 = centerCodonStart0 - flankCodons * 3;
-  const lastCodonStart0 = centerCodonStart0 + flankCodons * 3;
+  const visibleStart0 = strand === "+" ? view.start - 1 : originalLength - view.end;
+  const visibleEnd0 = strand === "+" ? view.end : originalLength - view.start + 1;
+  const framePhase = ((centerCodonStart0 % 3) + 3) % 3;
+  const phaseOffset = ((framePhase - visibleStart0) % 3 + 3) % 3;
+  const firstCodonStart0 = visibleStart0 + phaseOffset;
 
-  for (let codonStart0 = firstCodonStart0; codonStart0 <= lastCodonStart0; codonStart0 += 3) {
+  for (let codonStart0 = firstCodonStart0; codonStart0 + 3 <= visibleEnd0; codonStart0 += 3) {
     if (codonStart0 < 0 || codonStart0 + 3 > orientedSeq.length) continue;
     const dna = orientedSeq.slice(codonStart0, codonStart0 + 3);
     const aa = CODON_TABLE[dna] ?? "X";
@@ -3921,12 +4022,21 @@ function labelType(type: Peak["type"]) {
   return "0";
 }
 
+function isValidPeak(peak: Peak) {
+  return Number.isFinite(peak.pos) && peak.pos >= 1;
+}
+
+function isPrfCall(peak: Peak) {
+  return peak.type === -1 || peak.type === 1;
+}
+
 function frameshiftShiftLabel(shift: -1 | 1) {
   return `frameshift ${labelType(shift)}`;
 }
 
-function peakSourceLabel(_peak: Peak) {
-  return "predicted site";
+function peakSourceLabel(peak: Peak) {
+  if (peak.source === "gff_ribosomal_slippage") return "annotated PRF site";
+  return peak.type === 0 ? "ranked no-PRF candidate" : "predicted PRF site";
 }
 
 function formatProb(value: number | null) {
