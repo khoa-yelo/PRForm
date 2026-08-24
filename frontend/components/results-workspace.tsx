@@ -170,6 +170,8 @@ type ProductSpan = {
 type CodonCell = {
   key: string;
   coordLabel: string;
+  genomicStart1: number;
+  genomicEnd1: number;
   relativeLabel: string;
   dna: string;
   rna: string;
@@ -257,7 +259,7 @@ const FEATURE_LABEL_PADDING = 10;
 const POSITION_STEP_NT = 3;
 const AUTO_PRODUCT_CONTEXT_KEY = "auto";
 const CODON_ZOOM_MAX_NT = 180;
-const SITE_CODON_CONTEXT_NT = 33;
+const MIN_ZOOM_WINDOW_NT = 60;
 const MIN_SIX_FRAME_ORF_NT = 75;
 
 const CODON_TABLE: Record<string, string> = {
@@ -670,7 +672,7 @@ function TrackPanel({
           return clampView({ start: current.start + deltaNt, end: current.end + deltaNt }, record.length);
         }
         const currentWidth = current.end - current.start + 1;
-        const nextWidth = clamp(Math.round(currentWidth * (event.deltaY > 0 ? 1.25 : 0.8)), 120, record.length);
+        const nextWidth = clamp(Math.round(currentWidth * (event.deltaY > 0 ? 1.25 : 0.8)), MIN_ZOOM_WINDOW_NT, record.length);
         const focus = xToPosition(point.x, current, trackRight);
         const focusRatio = clamp((point.x - TRACK_LEFT) / trackWidth, 0, 1);
         const nextStart = Math.round(focus - nextWidth * focusRatio);
@@ -716,9 +718,14 @@ function TrackPanel({
     ),
     [sequence, position, features, record.accession_id, productContextKey, record.strand]
   );
-  const codonView = view.end - view.start + 1 <= CODON_ZOOM_MAX_NT
-    ? view
-    : siteCenteredCodonView(position, record.length);
+  const codonZoomActive = view.end - view.start + 1 <= CODON_ZOOM_MAX_NT;
+  const inlineCodonRows = useMemo(
+    () => codonZoomActive && sequenceState === "ready"
+      ? buildCodonFrameRows(sequence, productRows, shift, position, record.strand ?? "+", view)
+      : [],
+    [codonZoomActive, sequenceState, sequence, productRows, shift, position, record.strand, view]
+  );
+  const showInlineCodons = inlineCodonRows.length > 0;
 
   function stopMarkerAutoPan() {
     if (markerAutoPanRef.current !== null) {
@@ -869,6 +876,9 @@ function TrackPanel({
             view {view.start.toLocaleString()}-{view.end.toLocaleString()} / genome {record.length.toLocaleString()} nt
             {showWinningStrand ? ` · winning strand ${record.strand ?? "+"}` : ""}
           </span>
+          {sequenceState === "ready" && !showInlineCodons ? (
+            <span className="track-codon-hint">Zoom in to reveal aligned DNA / protein</span>
+          ) : null}
           <button type="button" onClick={() => setView(zoomView(view, record.length, 0.65, position))}>Zoom in</button>
           <button type="button" onClick={() => setView(zoomView(view, record.length, 1.45, position))}>Zoom out</button>
           <button type="button" onClick={() => setView({ start: 1, end: record.length })}>Reset view</button>
@@ -918,7 +928,9 @@ function TrackPanel({
         viewBox={`0 0 ${svgWidth} ${SVG_HEIGHT}`}
         preserveAspectRatio="none"
         role="img"
-        aria-label="Genome annotations, frameshift products, and six-frame ORF tracks"
+        aria-label={showInlineCodons
+          ? "Genome annotations, frameshift products with embedded DNA and protein codons, and six-frame ORF tracks"
+          : "Genome annotations, frameshift products, and six-frame ORF tracks"}
         onPointerDown={(event) => {
           const point = svgPoint(event, svgRef.current, svgWidth);
           if (point.inViewBox && isMinimapArea(point.x, point.y, trackRight)) {
@@ -993,6 +1005,11 @@ function TrackPanel({
           if (!drag) setTooltip(null);
         }}
       >
+        {showInlineCodons ? (
+          <desc>
+            Each zoomed codon cell shows its DNA triplet above the translated amino acid inside the 0, -1, and +1 frameshift rows.
+          </desc>
+        ) : null}
         <rect x="0" y="0" width={svgWidth} height={SVG_HEIGHT} className="track-bg" />
         <g className="track-regions" aria-hidden="true">
           <rect x={REGION_LEFT} y={FEATURE_REGION_Y} width={svgWidth - REGION_LEFT - REGION_RIGHT_PADDING} height={FEATURE_REGION_HEIGHT} rx="10" className="track-region features-region" />
@@ -1017,7 +1034,16 @@ function TrackPanel({
           selectedShift={shift}
           view={view}
           trackRight={trackRight}
+          showCodons={showInlineCodons}
         />
+        {showInlineCodons ? (
+          <ZoomedCodonTrack
+            rows={inlineCodonRows}
+            view={view}
+            trackRight={trackRight}
+            productsReady={productRows.ready}
+          />
+        ) : null}
 
         {record.top_peaks.map((nextPeak, index) => {
           if (nextPeak.pos < view.start || nextPeak.pos > view.end) return null;
@@ -1109,16 +1135,6 @@ function TrackPanel({
 
         {tooltip ? <TrackTooltip tooltip={tooltip} svgWidth={svgWidth} /> : null}
       </svg>
-      <CodonFrameView
-        sequence={sequence}
-        sequenceState={sequenceState}
-        products={productRows}
-        shift={shift}
-        view={codonView}
-        position={position}
-        fallbackStrand={record.strand ?? "+"}
-        onShiftChange={onShiftChange}
-      />
     </section>
   );
 }
@@ -2336,16 +2352,82 @@ function CodonFrameView({
   );
 }
 
+function ZoomedCodonTrack({
+  rows,
+  view,
+  trackRight,
+  productsReady,
+}: {
+  rows: CodonFrameRow[];
+  view: ViewWindow;
+  trackRight: number;
+  productsReady: boolean;
+}) {
+  const ntWidth = (trackRight - TRACK_LEFT) / Math.max(1, view.end - view.start + 1);
+  const cellWidth = clamp(ntWidth * 3 - 2, 11, 56);
+  const compact = cellWidth < 24;
+  const rowY = (row: CodonFrameRow) => row.shift === -1
+    ? PRODUCT_ROW_MINUS_AXIS_Y
+    : row.shift === 1
+      ? PRODUCT_ROW_PLUS_AXIS_Y
+      : PRODUCT_ROW_NO_AXIS_Y;
+  const caption = productsReady
+    ? "Zoomed codons: DNA / protein"
+    : "No upstream ORF: sequence-relative DNA / protein";
+
+  return (
+    <g
+      className="zoomed-codon-track"
+      data-testid="inline-codon-track"
+      role="group"
+      aria-label="Zoomed DNA and protein codons inside frameshift tracks"
+    >
+      <title>Zoomed DNA and translated protein codons aligned with the frameshift tracks</title>
+      <text x={trackRight - 4} y={PRODUCTS_BADGE_TEXT_Y} textAnchor="end" className="zoomed-codon-caption">
+        {caption}
+      </text>
+      {rows.map((row) => (
+        <g key={row.key} className={row.selected ? "zoomed-codon-row selected" : "zoomed-codon-row"}>
+          <title>{row.label}: {row.detail}</title>
+          {row.cells
+            .filter((cell) => cell.genomicStart1 >= view.start && cell.genomicEnd1 <= view.end)
+            .map((cell) => {
+              const center1 = (cell.genomicStart1 + cell.genomicEnd1) / 2;
+              const x = positionToX(center1, view, trackRight);
+              const classes = [
+                "zoomed-codon-cell",
+                compact ? "compact" : "",
+                cell.isSite ? "site" : "",
+                cell.isTranslationStart ? "start" : "",
+                cell.isStop ? "stop" : "",
+              ].filter(Boolean).join(" ");
+              return (
+                <g key={cell.key} className={classes}>
+                  <title>{cell.coordLabel}: DNA {cell.dna}, RNA {cell.rna}, amino acid {cell.aa}</title>
+                  <rect x={x - cellWidth / 2} y={rowY(row) - 11} width={cellWidth} height="22" rx="2" />
+                  <text x={x} y={rowY(row) - 2} textAnchor="middle" className="zoomed-codon-dna">{cell.dna}</text>
+                  <text x={x} y={rowY(row) + 8} textAnchor="middle" className="zoomed-codon-aa">{cell.aa}</text>
+                </g>
+              );
+            })}
+        </g>
+      ))}
+    </g>
+  );
+}
+
 function ProductRows({
   products,
   selectedShift,
   view,
   trackRight,
+  showCodons,
 }: {
   products: ProductSet;
   selectedShift: -1 | 1;
   view: ViewWindow;
   trackRight: number;
+  showCodons: boolean;
 }) {
   const drawSegment = (start0: number, end0: number, y: number, className: string, key: string, rx = 3) => {
     const start1 = start0 + 1;
@@ -2378,28 +2460,34 @@ function ProductRows({
       {products.ready && slipX !== null ? (
         <>
           <line x1={slipX} y1={PRODUCT_SLIP_TOP} x2={slipX} y2={PRODUCT_SLIP_BOTTOM} className="product-slip-line" />
-          <text x={clamp(slipX + 8, TRACK_LEFT + 4, trackRight - 80)} y={PRODUCTS_BADGE_TEXT_Y} className="product-slip-label">
-            site {products.slip0 + 1}
-          </text>
+          {!showCodons ? (
+            <text x={clamp(slipX + 8, TRACK_LEFT + 4, trackRight - 80)} y={PRODUCTS_BADGE_TEXT_Y} className="product-slip-label">
+              site {products.slip0 + 1}
+            </text>
+          ) : null}
           {drawSegment(products.displayOrfStart0, products.displayNoShiftEnd0, PRODUCT_ROW_NO_Y, "product-bar product-no-shift", "no-shift")}
           <g className={rowClass(-1)}>
             {upstreamSpan ? drawProductSegment(drawSegment, upstreamSpan, PRODUCT_ROW_MINUS_Y, "product-bar product-upstream", "minus-upstream", 0) : null}
             {minusDownstreamSpan ? drawProductSegment(drawSegment, minusDownstreamSpan, PRODUCT_ROW_MINUS_Y, "product-bar product-minus", "minus-downstream", 0) : null}
-            <text x={clamp(slipX + 10, TRACK_LEFT + 4, trackRight - 160)} y={PRODUCT_ROW_MINUS_AXIS_Y + 5} className={labelClass(-1)}>
-              {frameshiftShiftLabel(-1)}
-            </text>
+            {!showCodons ? (
+              <text x={clamp(slipX + 10, TRACK_LEFT + 4, trackRight - 160)} y={PRODUCT_ROW_MINUS_AXIS_Y + 5} className={labelClass(-1)}>
+                {frameshiftShiftLabel(-1)}
+              </text>
+            ) : null}
           </g>
           <g className={rowClass(1)}>
             {upstreamSpan ? drawProductSegment(drawSegment, upstreamSpan, PRODUCT_ROW_PLUS_Y, "product-bar product-upstream", "plus-upstream", 0) : null}
             {plusDownstreamSpan ? drawProductSegment(drawSegment, plusDownstreamSpan, PRODUCT_ROW_PLUS_Y, "product-bar product-plus", "plus-downstream", 0) : null}
-            <text x={clamp(slipX + 10, TRACK_LEFT + 4, trackRight - 160)} y={PRODUCT_ROW_PLUS_AXIS_Y + 5} className={labelClass(1)}>
-              {frameshiftShiftLabel(1)}
-            </text>
+            {!showCodons ? (
+              <text x={clamp(slipX + 10, TRACK_LEFT + 4, trackRight - 160)} y={PRODUCT_ROW_PLUS_AXIS_Y + 5} className={labelClass(1)}>
+                {frameshiftShiftLabel(1)}
+              </text>
+            ) : null}
           </g>
         </>
-      ) : (
+      ) : !showCodons ? (
         <text x="278" y={PRODUCT_ROW_MINUS_Y} className="product-scale-label">{products.message}</text>
-      )}
+      ) : null}
     </g>
   );
 }
@@ -2562,9 +2650,13 @@ function buildCodonCells({
     const offsetCodons = Math.round((codonStart0 - centerCodonStart0) / 3);
     const isSite = siteOriented0 >= codonStart0 && siteOriented0 < codonStart0 + 3;
     const isTranslationStart = translationStartOriented0 >= codonStart0 && translationStartOriented0 < codonStart0 + 3;
+    const genomicStart1 = strand === "-" ? originalLength - (codonStart0 + 2) : codonStart0 + 1;
+    const genomicEnd1 = strand === "-" ? originalLength - codonStart0 : codonStart0 + 3;
     cells.push({
       key: `${strand}:${codonStart0}`,
       coordLabel: codonCoordinateLabel(codonStart0, originalLength, strand),
+      genomicStart1,
+      genomicEnd1,
       relativeLabel: isSite ? "site" : isTranslationStart ? "start" : codonRelativeLabel(offsetCodons),
       dna,
       rna: dna.replaceAll("T", "U"),
@@ -3181,25 +3273,8 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min));
 }
 
-function siteCenteredCodonView(position: number, length: number): ViewWindow {
-  const safeLength = Math.max(1, Math.round(length));
-  const width = Math.min(SITE_CODON_CONTEXT_NT, safeLength);
-  const center = clamp(Math.round(position), 1, safeLength);
-  let start = center - Math.floor(width / 2);
-  let end = start + width - 1;
-  if (start < 1) {
-    start = 1;
-    end = width;
-  }
-  if (end > safeLength) {
-    end = safeLength;
-    start = Math.max(1, end - width + 1);
-  }
-  return { start, end };
-}
-
 function clampView(view: ViewWindow, length: number): ViewWindow {
-  const width = clamp(view.end - view.start + 1, 120, length);
+  const width = clamp(view.end - view.start + 1, MIN_ZOOM_WINDOW_NT, length);
   let start = Math.round(view.start);
   let end = start + width - 1;
   if (start < 1) {
@@ -3218,12 +3293,12 @@ function zoomView(view: ViewWindow, length: number, scale: number, focusPosition
   const center = focusPosition === undefined
     ? view.start + width / 2
     : clamp(focusPosition, 1, length);
-  const nextWidth = clamp(Math.round(width * scale), 120, length);
+  const nextWidth = clamp(Math.round(width * scale), MIN_ZOOM_WINDOW_NT, length);
   return clampView({ start: Math.round(center - nextWidth / 2), end: Math.round(center + nextWidth / 2) }, length);
 }
 
 function centerViewOnPosition(position: number, view: ViewWindow, length: number) {
-  const width = clamp(view.end - view.start + 1, 120, length);
+  const width = clamp(view.end - view.start + 1, MIN_ZOOM_WINDOW_NT, length);
   const start = Math.round(position - width / 2);
   return clampView({ start, end: start + width - 1 }, length);
 }
@@ -3231,7 +3306,7 @@ function centerViewOnPosition(position: number, view: ViewWindow, length: number
 function viewFromMinimapX(x: number, viewWidth: number, length: number, trackRight = TRACK_RIGHT) {
   const ratio = clamp((x - TRACK_LEFT) / Math.max(1, trackRight - TRACK_LEFT), 0, 1);
   const center = 1 + ratio * Math.max(1, length - 1);
-  const width = clamp(viewWidth, 120, length);
+  const width = clamp(viewWidth, MIN_ZOOM_WINDOW_NT, length);
   const start = Math.round(center - width / 2);
   return clampView({ start, end: start + width - 1 }, length);
 }

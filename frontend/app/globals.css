@@ -779,6 +779,12 @@ th {
   padding: 5px 8px;
 }
 
+.track-codon-hint {
+  color: #526579;
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .compact-toggle {
   align-items: center;
   display: inline-flex;
@@ -1472,6 +1478,69 @@ th {
 
 .selected-product-label {
   fill: #c4362f;
+}
+
+.zoomed-codon-track {
+  pointer-events: none;
+}
+
+.zoomed-codon-caption {
+  fill: #526579;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.zoomed-codon-cell rect {
+  fill: rgba(255, 255, 255, 0.91);
+  stroke: #aeb8c1;
+  stroke-width: 0.8;
+  vector-effect: non-scaling-stroke;
+}
+
+.zoomed-codon-row.selected .zoomed-codon-cell rect {
+  stroke: #c4362f;
+  stroke-width: 1.2;
+}
+
+.zoomed-codon-cell.site rect {
+  fill: #fff2f2;
+  stroke: #c4362f;
+  stroke-width: 1.5;
+}
+
+.zoomed-codon-cell.start rect {
+  stroke: #217e66;
+  stroke-width: 1.35;
+}
+
+.zoomed-codon-cell.stop rect {
+  fill: #fff7f6;
+}
+
+.zoomed-codon-dna,
+.zoomed-codon-aa {
+  fill: #172033;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 7px;
+  font-weight: 800;
+}
+
+.zoomed-codon-aa {
+  fill: #6b4d10;
+  font-size: 8px;
+}
+
+.zoomed-codon-cell.compact .zoomed-codon-dna {
+  font-size: 6px;
+}
+
+.zoomed-codon-cell.compact .zoomed-codon-aa {
+  font-size: 7px;
+}
+
+.zoomed-codon-cell.stop .zoomed-codon-aa {
+  fill: #b4232f;
 }
 
 .product-map-empty {
