@@ -257,6 +257,7 @@ const FEATURE_LABEL_PADDING = 10;
 const POSITION_STEP_NT = 3;
 const AUTO_PRODUCT_CONTEXT_KEY = "auto";
 const CODON_ZOOM_MAX_NT = 180;
+const SITE_CODON_CONTEXT_NT = 33;
 const MIN_SIX_FRAME_ORF_NT = 75;
 
 const CODON_TABLE: Record<string, string> = {
@@ -523,6 +524,7 @@ function TrackPanel({
   const [sixFrame, setSixFrame] = useState<SixFramePayload | null>(null);
   const [features, setFeatures] = useState<AnnotationFeature[]>([]);
   const [sequence, setSequence] = useState("");
+  const [sequenceState, setSequenceState] = useState<"loading" | "ready" | "unavailable">("loading");
   const [annotationMessage, setAnnotationMessage] = useState<string | null>(null);
   const [featureMessage, setFeatureMessage] = useState<string | null>(null);
   const [view, setView] = useState<ViewWindow>({ start: 1, end: record.length });
@@ -578,12 +580,18 @@ function TrackPanel({
   useEffect(() => {
     let cancelled = false;
     setSequence("");
+    setSequenceState("loading");
     apiJson<SequencePayload>(record.sequence_url)
       .then((payload) => {
-        if (!cancelled) setSequence(payload.sequence);
+        if (cancelled) return;
+        setSequence(payload.sequence);
+        setSequenceState(payload.sequence ? "ready" : "unavailable");
       })
       .catch(() => {
-        if (!cancelled) setSequence("");
+        if (!cancelled) {
+          setSequence("");
+          setSequenceState("unavailable");
+        }
       });
     return () => {
       cancelled = true;
@@ -708,8 +716,9 @@ function TrackPanel({
     ),
     [sequence, position, features, record.accession_id, productContextKey, record.strand]
   );
-  const showZoomedCodons = markerInView
-    && view.end - view.start + 1 <= CODON_ZOOM_MAX_NT;
+  const codonView = view.end - view.start + 1 <= CODON_ZOOM_MAX_NT
+    ? view
+    : siteCenteredCodonView(position, record.length);
 
   function stopMarkerAutoPan() {
     if (markerAutoPanRef.current !== null) {
@@ -1100,17 +1109,16 @@ function TrackPanel({
 
         {tooltip ? <TrackTooltip tooltip={tooltip} svgWidth={svgWidth} /> : null}
       </svg>
-      {showZoomedCodons ? (
-        <CodonFrameView
-          sequence={sequence}
-          products={productRows}
-          shift={shift}
-          view={view}
-          position={position}
-          fallbackStrand={record.strand ?? "+"}
-          onShiftChange={onShiftChange}
-        />
-      ) : null}
+      <CodonFrameView
+        sequence={sequence}
+        sequenceState={sequenceState}
+        products={productRows}
+        shift={shift}
+        view={codonView}
+        position={position}
+        fallbackStrand={record.strand ?? "+"}
+        onShiftChange={onShiftChange}
+      />
     </section>
   );
 }
@@ -2182,6 +2190,7 @@ function FrameshiftPanel({
 
 function CodonFrameView({
   sequence,
+  sequenceState,
   products,
   shift,
   view,
@@ -2190,6 +2199,7 @@ function CodonFrameView({
   onShiftChange,
 }: {
   sequence: string;
+  sequenceState: "loading" | "ready" | "unavailable";
   products: ProductSet;
   shift: -1 | 1;
   view: ViewWindow;
@@ -2231,7 +2241,23 @@ function CodonFrameView({
     scroller.scrollLeft = clamp(siteRatio, 0, 1) * Math.max(0, scroller.scrollWidth - scroller.clientWidth);
   }, [rows, site, strand, view.start, view.end]);
 
-  if (rows.length === 0) return null;
+  if (!sequence || rows.length === 0) {
+    const message = sequenceState === "loading"
+      ? "Loading the nucleotide sequence..."
+      : sequence
+        ? "No complete codons are available in this sequence window."
+        : "The nucleotide sequence is unavailable for this job.";
+    return (
+      <div className="codon-view" aria-label="DNA, RNA, and protein codon view" aria-live="polite">
+        <div className="codon-view-header">
+          <div>
+            <h3>Codon View</h3>
+            <p>{message}</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="codon-view" aria-label="Zoomed DNA, RNA, and protein translation around selected site">
@@ -3153,6 +3179,23 @@ function frameLabelForShift(slip0: number, shift: -1 | 1, strand: "+" | "-" = "+
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min));
+}
+
+function siteCenteredCodonView(position: number, length: number): ViewWindow {
+  const safeLength = Math.max(1, Math.round(length));
+  const width = Math.min(SITE_CODON_CONTEXT_NT, safeLength);
+  const center = clamp(Math.round(position), 1, safeLength);
+  let start = center - Math.floor(width / 2);
+  let end = start + width - 1;
+  if (start < 1) {
+    start = 1;
+    end = width;
+  }
+  if (end > safeLength) {
+    end = safeLength;
+    start = Math.max(1, end - width + 1);
+  }
+  return { start, end };
 }
 
 function clampView(view: ViewWindow, length: number): ViewWindow {

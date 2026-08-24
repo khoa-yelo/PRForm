@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 
 from .database import get_db, init_database
-from .fasta import parse_fasta_text, read_upload_bytes, validate_records, write_fasta
+from .fasta import FastaRecord, parse_fasta_text, read_upload_bytes, validate_records, write_fasta
 from .gff import extract_embedded_fasta_text, extract_gff_sequence_ids, validate_gff_text
 from .models import Job, JobState
 from .prediction import read_track_bytes
@@ -87,6 +87,55 @@ def _find_bundled_fasta_for_accessions(accession_ids: set[str]) -> tuple[str, st
             return path.name, fasta_text
 
     return None
+
+
+def _find_bundled_annotation_for_records(records: list[FastaRecord]) -> tuple[str, str] | None:
+    """Return a sibling curated GFF only for an exact bundled FASTA match."""
+    if not records:
+        return None
+
+    submitted_sequences = {
+        record.accession_id: _normalize_sequence_for_match(record.sequence)
+        for record in records
+    }
+    if len(submitted_sequences) != len(records):
+        return None
+
+    try:
+        examples_root = files("prform._data").joinpath("examples")
+    except (ModuleNotFoundError, TypeError):
+        return None
+    if not examples_root.is_dir():
+        return None
+
+    for fasta_path in sorted(_iter_bundled_fastas(examples_root), key=str):
+        try:
+            bundled_records = parse_fasta_text(fasta_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            continue
+
+        bundled_sequences = {
+            record.accession_id: _normalize_sequence_for_match(record.sequence)
+            for record in bundled_records
+        }
+        if submitted_sequences != bundled_sequences:
+            continue
+
+        for annotation_path in sorted(fasta_path.parent.iterdir(), key=str):
+            if not annotation_path.is_file() or not annotation_path.name.lower().endswith((".gff", ".gff3")):
+                continue
+            try:
+                annotation_text = annotation_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                continue
+            if set(submitted_sequences).issubset(extract_gff_sequence_ids(annotation_text)):
+                return annotation_path.name, annotation_text
+
+    return None
+
+
+def _normalize_sequence_for_match(sequence: str) -> str:
+    return "".join(sequence.split()).upper().replace("U", "T")
 
 
 def _iter_bundled_fastas(directory):
@@ -192,6 +241,13 @@ async def create_job(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    annotation_source = "uploaded" if annotation_text is not None else "none"
+    if submission_mode == "predict" and annotation_text is None:
+        bundled_annotation = _find_bundled_annotation_for_records(records)
+        if bundled_annotation is not None:
+            annotation_name, annotation_text = bundled_annotation
+            annotation_source = "bundled"
+
     client_ip = request.client.host if request.client else "unknown"
     active_count = (
         db.query(Job)
@@ -239,12 +295,12 @@ async def create_job(
     db.commit()
     db.refresh(job)
     LOGGER.info(
-        "Job created public_id=%s input_filename=%s records=%s total_bases=%s annotation_uploaded=%s options=%s",
+        "Job created public_id=%s input_filename=%s records=%s total_bases=%s annotation_source=%s options=%s",
         job.public_id,
         filename,
         ",".join(f"{record.accession_id}:{record.length}" for record in records),
         sum(record.length for record in records),
-        annotation_text is not None,
+        annotation_source,
         json.dumps(effective_options.model_dump(), sort_keys=True),
     )
     process_job.delay(job.id)

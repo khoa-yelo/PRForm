@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import tempfile
 import unittest
+from importlib.resources import files
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -10,6 +11,8 @@ import h5py
 import numpy as np
 
 from prform_web.annotations import apply_annotated_prf_sites, annotated_prf_sites_from_gff, seed_prf_products
+from prform_web.fasta import FastaRecord, parse_fasta_text
+from prform_web.main import _find_bundled_annotation_for_records
 from prform_web.prediction import (
     _write_csv,
     _write_profiles_h5,
@@ -67,6 +70,38 @@ def _published_both_strands_record() -> dict:
 
 
 class PublishedPackageCompatibilityTests(unittest.TestCase):
+    def test_exact_bundled_fasta_match_gets_curated_named_annotation(self) -> None:
+        fasta_text = (
+            files("prform._data")
+            .joinpath("examples", "minus1_PRF", "coronavirus_khosta2.fasta")
+            .read_text(encoding="utf-8")
+        )
+
+        bundled_annotation = _find_bundled_annotation_for_records(parse_fasta_text(fasta_text))
+
+        self.assertIsNotNone(bundled_annotation)
+        annotation_name, annotation_text = bundled_annotation
+        self.assertEqual(annotation_name, "GCA_031253115.1_ASM3125311v1_genomic.gff")
+        self.assertIn("product=spike glycoprotein", annotation_text)
+        self.assertIn("product=nucleocapsid protein", annotation_text)
+        self.assertNotIn("product=unannotated protein", annotation_text)
+
+    def test_bundled_annotation_rejects_reused_accession_with_altered_sequence(self) -> None:
+        fasta_text = (
+            files("prform._data")
+            .joinpath("examples", "minus1_PRF", "coronavirus_khosta2.fasta")
+            .read_text(encoding="utf-8")
+        )
+        bundled_record = parse_fasta_text(fasta_text)[0]
+        replacement = "A" if bundled_record.sequence[0].upper() != "A" else "C"
+        altered_record = FastaRecord(
+            accession_id=bundled_record.accession_id,
+            description=bundled_record.description,
+            sequence=replacement + bundled_record.sequence[1:],
+        )
+
+        self.assertIsNone(_find_bundled_annotation_for_records([altered_record]))
+
     def test_job_options_defaults_to_one_strand_and_accepts_both_strands(self) -> None:
         self.assertFalse(JobOptions().both_strands)
         self.assertFalse(JobOptions.model_validate_json("{}").both_strands)
