@@ -26,6 +26,23 @@ from .utils import expires_at, get_live_job_or_410, job_url, make_public_id
 
 SAFE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
 LOGGER = logging.getLogger("uvicorn.error")
+WEB_EXAMPLES = {
+    "influenza-plus1": {
+        "label": "Influenza PA (+1 PRF)",
+        "expected": "Expected +1 PRF near nt 582",
+        "path": "plus1_PRF/influenza_pax.fasta",
+    },
+    "khosta-minus1": {
+        "label": "Khosta-2 (-1 PRF)",
+        "expected": "Expected -1 PRF near nt 13,248",
+        "path": "minus1_PRF/coronavirus_khosta2.fasta",
+    },
+    "nanovirus-no-prf": {
+        "label": "Nanovirus (no PRF)",
+        "expected": "Expected no PRF call",
+        "path": "no_PRF/nanovirus.fasta",
+    },
+}
 
 
 @asynccontextmanager
@@ -144,6 +161,34 @@ def _iter_bundled_fastas(directory):
             yield from _iter_bundled_fastas(path)
         elif path.name.lower().endswith(".fasta"):
             yield path
+
+
+def _load_web_example(example_id: str) -> tuple[dict[str, str], str] | None:
+    """Return one intentionally public, bundled FASTA example for the web UI."""
+    example = WEB_EXAMPLES.get(example_id)
+    if example is None:
+        return None
+
+    try:
+        path = files("prform._data").joinpath("examples", *example["path"].split("/"))
+        fasta_text = path.read_text(encoding="utf-8")
+    except (ModuleNotFoundError, OSError, TypeError, UnicodeError):
+        return None
+    return example, fasta_text
+
+
+@app.get("/api/examples/{example_id}")
+def get_web_example(example_id: str) -> dict[str, str]:
+    bundled_example = _load_web_example(example_id)
+    if bundled_example is None:
+        raise HTTPException(status_code=404, detail="Bundled example not found.")
+    example, fasta_text = bundled_example
+    return {
+        "id": example_id,
+        "label": example["label"],
+        "expected": example["expected"],
+        "fasta_text": fasta_text,
+    }
 
 
 @app.post("/api/jobs", response_model=CreateJobResponse)

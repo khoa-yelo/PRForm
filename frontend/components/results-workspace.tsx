@@ -10,9 +10,9 @@ type TrackBundle = {
   noPrf: Float32Array;
   minus1: Float32Array;
   plus1: Float32Array;
-  flankMinus1: Float32Array;
-  flankPlus1: Float32Array;
 };
+
+type ProbabilityTrackState = "loading" | "ready" | "unavailable";
 
 type SequencePayload = {
   accession_id: string;
@@ -203,7 +203,7 @@ const FRAME_ORF_CLASS: Record<string, string> = {
   "-3": "orf-frame-m3",
 };
 const SVG_WIDTH = 1000;
-const SVG_HEIGHT = 674;
+const SVG_HEIGHT = 834;
 const REGION_LEFT = 12;
 const REGION_RIGHT_PADDING = 16;
 const TRACK_LEFT = 112;
@@ -235,14 +235,22 @@ const PRODUCT_ROW_PLUS_AXIS_Y = PRODUCT_ROW_MINUS_AXIS_Y + 27;
 const PRODUCT_ROW_NO_Y = PRODUCT_ROW_NO_AXIS_Y - PRODUCT_ROW_HEIGHT / 2;
 const PRODUCT_ROW_MINUS_Y = PRODUCT_ROW_MINUS_AXIS_Y - PRODUCT_ROW_HEIGHT / 2;
 const PRODUCT_ROW_PLUS_Y = PRODUCT_ROW_PLUS_AXIS_Y - PRODUCT_ROW_HEIGHT / 2;
-const FRAMES_REGION_Y = 338;
+const PROBABILITY_REGION_Y = 338;
+const PROBABILITY_REGION_HEIGHT = 146;
+const PROBABILITY_BADGE_Y = PROBABILITY_REGION_Y + 8;
+const PROBABILITY_BADGE_TEXT_Y = PROBABILITY_BADGE_Y + 17;
+const PROBABILITY_LEGEND_Y = PROBABILITY_REGION_Y + 11;
+const PROBABILITY_PLOT_TOP = PROBABILITY_REGION_Y + 45;
+const PROBABILITY_PLOT_HEIGHT = 84;
+const PROBABILITY_PLOT_BOTTOM = PROBABILITY_PLOT_TOP + PROBABILITY_PLOT_HEIGHT;
+const FRAMES_REGION_Y = 498;
 const FRAMES_REGION_HEIGHT = 250;
 const FRAME_BADGE_Y = FRAMES_REGION_Y + 8;
 const FRAME_BADGE_TEXT_Y = FRAME_BADGE_Y + 17;
 const FRAME_LEGEND_Y = FRAMES_REGION_Y + 11;
 const FRAME_FIRST_ROW_Y = FRAMES_REGION_Y + 48;
 const FRAME_ROW_GAP = 36;
-const MINIMAP_REGION_Y = 612;
+const MINIMAP_REGION_Y = 772;
 const MINIMAP_REGION_HEIGHT = 42;
 const MINIMAP_AXIS_Y = MINIMAP_REGION_Y + 21;
 const MINIMAP_HANDLE_Y = MINIMAP_REGION_Y + 11;
@@ -527,6 +535,8 @@ function TrackPanel({
   const [features, setFeatures] = useState<AnnotationFeature[]>([]);
   const [sequence, setSequence] = useState("");
   const [sequenceState, setSequenceState] = useState<"loading" | "ready" | "unavailable">("loading");
+  const [probabilityTracks, setProbabilityTracks] = useState<TrackBundle | null>(null);
+  const [probabilityTrackState, setProbabilityTrackState] = useState<ProbabilityTrackState>("loading");
   const [annotationMessage, setAnnotationMessage] = useState<string | null>(null);
   const [featureMessage, setFeatureMessage] = useState<string | null>(null);
   const [view, setView] = useState<ViewWindow>({ start: 1, end: record.length });
@@ -599,6 +609,24 @@ function TrackPanel({
       cancelled = true;
     };
   }, [record.sequence_url]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setProbabilityTracks(null);
+    setProbabilityTrackState("loading");
+    fetchProbabilityTracks(record.tracks_url, record.length)
+      .then((tracks) => {
+        if (cancelled) return;
+        setProbabilityTracks(tracks);
+        setProbabilityTrackState("ready");
+      })
+      .catch(() => {
+        if (!cancelled) setProbabilityTrackState("unavailable");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [record.tracks_url, record.length]);
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -789,6 +817,14 @@ function TrackPanel({
   };
 
   const updateTooltip = (x: number, y: number, nextPosition: number) => {
+    const probability = probabilityTrackTooltipContent(
+      probabilityTracks,
+      probabilityTrackState,
+      x,
+      y,
+      nextPosition,
+      trackRight
+    );
     const overlap = markerInView && isSelectedCursorArea(x, y, markerX)
       ? overlapContextTooltipContent(productContextOptions, position, productContextKey)
       : null;
@@ -798,7 +834,8 @@ function TrackPanel({
       ? selectedContext.feature
       : hitVisibleFeature(visibleFeatures, x, y)
         ?? (isFeatureTrackArea(x, y, trackRight) ? featureAtPosition(features, record.accession_id, nextPosition) : null);
-    const tooltipContent = overlap
+    const tooltipContent = probability
+      ?? overlap
       ?? product
       ?? sixFrameTooltipContent(activeSixFrame, x, y, nextPosition, view, trackRight)
       ?? (feature ? featureTooltipContent(feature, nextPosition, sequence) : emptyTooltipContent(nextPosition));
@@ -929,8 +966,8 @@ function TrackPanel({
         preserveAspectRatio="none"
         role="img"
         aria-label={showInlineCodons
-          ? "Genome annotations, frameshift products with embedded DNA and protein codons, and six-frame ORF tracks"
-          : "Genome annotations, frameshift products, and six-frame ORF tracks"}
+          ? "Genome annotations, frameshift products with embedded DNA and protein codons, per-nucleotide PRF probabilities, and six-frame ORF tracks"
+          : "Genome annotations, frameshift products, per-nucleotide PRF probabilities, and six-frame ORF tracks"}
         onPointerDown={(event) => {
           const point = svgPoint(event, svgRef.current, svgWidth);
           if (point.inViewBox && isMinimapArea(point.x, point.y, trackRight)) {
@@ -1014,6 +1051,7 @@ function TrackPanel({
         <g className="track-regions" aria-hidden="true">
           <rect x={REGION_LEFT} y={FEATURE_REGION_Y} width={svgWidth - REGION_LEFT - REGION_RIGHT_PADDING} height={FEATURE_REGION_HEIGHT} rx="10" className="track-region features-region" />
           <rect x={REGION_LEFT} y={PRODUCTS_REGION_Y} width={svgWidth - REGION_LEFT - REGION_RIGHT_PADDING} height={PRODUCTS_REGION_HEIGHT} rx="10" className="track-region products-region" />
+          <rect x={REGION_LEFT} y={PROBABILITY_REGION_Y} width={svgWidth - REGION_LEFT - REGION_RIGHT_PADDING} height={PROBABILITY_REGION_HEIGHT} rx="10" className="track-region probability-region" />
           <rect x={REGION_LEFT} y={FRAMES_REGION_Y} width={svgWidth - REGION_LEFT - REGION_RIGHT_PADDING} height={FRAMES_REGION_HEIGHT} rx="10" className="track-region frames-region" />
           <rect
             x={REGION_LEFT}
@@ -1044,6 +1082,14 @@ function TrackPanel({
             productsReady={productRows.ready}
           />
         ) : null}
+
+        <ProbabilityTrack
+          tracks={probabilityTracks}
+          state={probabilityTrackState}
+          view={view}
+          trackRight={trackRight}
+          svgWidth={svgWidth}
+        />
 
         {record.top_peaks.map((nextPeak, index) => {
           if (nextPeak.pos < view.start || nextPeak.pos > view.end) return null;
@@ -1139,6 +1185,91 @@ function TrackPanel({
   );
 }
 
+function ProbabilityTrack({
+  tracks,
+  state,
+  view,
+  trackRight,
+  svgWidth,
+}: {
+  tracks: TrackBundle | null;
+  state: ProbabilityTrackState;
+  view: ViewWindow;
+  trackRight: number;
+  svgWidth: number;
+}) {
+  const series = tracks ? [
+    { key: "no-prf", label: "0 / no PRF", values: tracks.noPrf, className: "probability-line-no-prf" },
+    { key: "minus1", label: "-1 PRF", values: tracks.minus1, className: "probability-line-minus" },
+    { key: "plus1", label: "+1 PRF", values: tracks.plus1, className: "probability-line-plus" },
+  ] : [];
+  const visibleStart0 = tracks ? clamp(view.start - 1, 0, tracks.length) : 0;
+  const visibleEnd0 = tracks ? clamp(view.end, visibleStart0, tracks.length) : 0;
+  const maxPoints = Math.min(1600, Math.max(480, Math.round((trackRight - TRACK_LEFT) * 1.25)));
+  const message = state === "loading"
+    ? "Loading per-nucleotide probability values…"
+    : "Per-nucleotide probability values are unavailable for this record.";
+
+  return (
+    <g className="probability-track">
+      <g className="track-label-badge probability-section-badge" aria-hidden="true">
+        <rect x="78" y={PROBABILITY_BADGE_Y} width="204" height="26" rx="7" />
+        <text x="92" y={PROBABILITY_BADGE_TEXT_Y}>PRF probability per nucleotide</text>
+      </g>
+      <g
+        className="probability-track-legend"
+        aria-hidden="true"
+        transform={`translate(${Math.max(TRACK_LEFT + 216, svgWidth - 340)} ${PROBABILITY_LEGEND_Y})`}
+      >
+        <rect x="0" y="0" width="300" height="22" rx="7" />
+        {series.map((nextSeries, index) => (
+          <g key={nextSeries.key} transform={`translate(${12 + index * 94} 0)`}>
+            <line x1="0" y1="11" x2="18" y2="11" className={`probability-line ${nextSeries.className}`} />
+            <text x="24" y="15">{nextSeries.label}</text>
+          </g>
+        ))}
+      </g>
+      {tracks ? (
+        <>
+          {[1, 0.5, 0].map((tick) => {
+            const y = PROBABILITY_PLOT_BOTTOM - tick * PROBABILITY_PLOT_HEIGHT;
+            return (
+              <g key={tick}>
+                <line x1={TRACK_LEFT} y1={y} x2={trackRight} y2={y} className="probability-track-grid" />
+                <text x={TRACK_LEFT - 10} y={y + 4} textAnchor="end" className="probability-track-axis-label">
+                  {Math.round(tick * 100)}%
+                </text>
+              </g>
+            );
+          })}
+          <line x1={TRACK_LEFT} y1={PROBABILITY_PLOT_TOP} x2={TRACK_LEFT} y2={PROBABILITY_PLOT_BOTTOM} className="probability-track-axis" />
+          <line x1={TRACK_LEFT} y1={PROBABILITY_PLOT_BOTTOM} x2={trackRight} y2={PROBABILITY_PLOT_BOTTOM} className="probability-track-axis" />
+          {series.map((nextSeries) => (
+            <path
+              key={nextSeries.key}
+              d={pathForVisible(
+                downsampleWindow(nextSeries.values, visibleStart0, visibleEnd0, maxPoints),
+                view,
+                PROBABILITY_PLOT_BOTTOM,
+                PROBABILITY_PLOT_HEIGHT,
+                trackRight
+              )}
+              className={`probability-line probability-track-line ${nextSeries.className}`}
+            >
+              <title>{nextSeries.label}</title>
+            </path>
+          ))}
+        </>
+      ) : (
+        <text x={TRACK_LEFT} y={PROBABILITY_REGION_Y + 91} className="probability-track-message">{message}</text>
+      )}
+      <text x={ROW_LABEL_X} y={PROBABILITY_REGION_Y + 100} textAnchor="middle" className="probability-track-caption">
+        0–100%
+      </text>
+    </g>
+  );
+}
+
 function RecordDetailsModal({
   record,
   showWinningStrand,
@@ -1165,13 +1296,7 @@ function RecordDetailsModal({
     setTracks(null);
     setTracksError(null);
     setTracksLoading(true);
-    fetch(apiUrl(record.tracks_url))
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Per-nucleotide probability tracks are unavailable.");
-        const length = Number(response.headers.get("X-Track-Length")) || record.length;
-        const buffer = await response.arrayBuffer();
-        return splitTracks(buffer, length);
-      })
+    fetchProbabilityTracks(record.tracks_url, record.length)
       .catch((caught) => {
         if (!cancelled) setTracksError(caught instanceof Error ? caught.message : "Could not load probability tracks.");
       })
@@ -1292,10 +1417,9 @@ function ProbabilityLinePlot({ tracks, peaks }: { tracks: TrackBundle; peaks: Pe
   const zoomWidth = plotLeft + zoomPlotWidth + plotRight;
   const plotHeight = height - plotTop - plotBottom;
   const series = [
+    { key: "no-prf", label: "P(0 / no PRF)", values: tracks.noPrf, className: "probability-line-no-prf" },
     { key: "minus1", label: "P(-1 PRF)", values: tracks.minus1, className: "probability-line-minus" },
     { key: "plus1", label: "P(+1 PRF)", values: tracks.plus1, className: "probability-line-plus" },
-    { key: "flank-minus1", label: "P(-1 flank)", values: tracks.flankMinus1, className: "probability-line-flank-minus" },
-    { key: "flank-plus1", label: "P(+1 flank)", values: tracks.flankPlus1, className: "probability-line-flank-plus" },
   ];
   const ticks = [0, 0.25, 0.5, 0.75, 1];
   const positionTicks = probabilityPositionTicks(tracks.length);
@@ -2734,15 +2858,27 @@ function DownloadPanel({ downloads }: { downloads: Record<string, string> }) {
   );
 }
 
+async function fetchProbabilityTracks(url: string, fallbackLength: number): Promise<TrackBundle> {
+  const response = await fetch(apiUrl(url));
+  if (!response.ok) throw new Error("Per-nucleotide probability tracks are unavailable.");
+  const length = Number(response.headers.get("X-Track-Length")) || fallbackLength;
+  return splitTracks(await response.arrayBuffer(), length);
+}
+
 function splitTracks(buffer: ArrayBuffer, length: number): TrackBundle {
+  if (!Number.isSafeInteger(length) || length < 1) {
+    throw new Error("The probability-track length is invalid.");
+  }
   const stride = length * Float32Array.BYTES_PER_ELEMENT;
+  const expectedByteLength = stride * 3;
+  if (buffer.byteLength !== expectedByteLength) {
+    throw new Error("The probability-track data do not match the current PRForm format.");
+  }
   return {
     length,
     noPrf: new Float32Array(buffer.slice(0, stride)),
     minus1: new Float32Array(buffer.slice(stride, stride * 2)),
     plus1: new Float32Array(buffer.slice(stride * 2, stride * 3)),
-    flankMinus1: new Float32Array(buffer.slice(stride * 3, stride * 4)),
-    flankPlus1: new Float32Array(buffer.slice(stride * 4, stride * 5))
   };
 }
 
@@ -2774,7 +2910,7 @@ function pathForVisible(points: Array<{ index: number; value: number }>, view: V
   return points
     .map((point, index) => {
       const x = positionToX(point.index + 1, view, trackRight);
-      const y = baseline - point.value * height;
+      const y = baseline - safeProbability(point.value) * height;
       return `${index === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`;
     })
     .join(" ");
@@ -3468,12 +3604,20 @@ function isCoordinateArea(x: number, y: number, trackRight = TRACK_RIGHT) {
   const inGenomeX = x >= TRACK_LEFT && x <= trackRight;
   const inFeatureBands = y >= FEATURE_HIT_TOP && y <= FEATURE_HIT_BOTTOM;
   const inProductBands = y >= PRODUCTS_REGION_Y && y <= PRODUCTS_REGION_Y + PRODUCTS_REGION_HEIGHT;
+  const inProbabilityBand = y >= PROBABILITY_REGION_Y && y <= PROBABILITY_REGION_Y + PROBABILITY_REGION_HEIGHT;
   const inFrameBands = y >= FRAMES_REGION_Y && y <= FRAMES_REGION_Y + FRAMES_REGION_HEIGHT;
-  return inGenomeX && (inFeatureBands || inProductBands || inFrameBands);
+  return inGenomeX && (inFeatureBands || inProductBands || inProbabilityBand || inFrameBands);
 }
 
 function isFeatureTrackArea(x: number, y: number, trackRight = TRACK_RIGHT) {
   return x >= TRACK_LEFT && x <= trackRight && y >= FEATURE_HIT_TOP && y <= FEATURE_HIT_BOTTOM;
+}
+
+function isProbabilityTrackArea(x: number, y: number, trackRight = TRACK_RIGHT) {
+  return x >= TRACK_LEFT
+    && x <= trackRight
+    && y >= PROBABILITY_REGION_Y
+    && y <= PROBABILITY_REGION_Y + PROBABILITY_REGION_HEIGHT;
 }
 
 function isSelectedCursorArea(x: number, y: number, markerX: number) {
@@ -3972,6 +4116,42 @@ function projectFeatureSegment(start: number, end: number, lane: number, view: V
     lane,
     x: Math.min(x1, x2),
     width: Math.max(1, Math.abs(x2 - x1)),
+  };
+}
+
+function probabilityTrackTooltipContent(
+  tracks: TrackBundle | null,
+  state: ProbabilityTrackState,
+  x: number,
+  y: number,
+  position: number,
+  trackRight = TRACK_RIGHT
+): TooltipContent | null {
+  if (!isProbabilityTrackArea(x, y, trackRight)) return null;
+  if (state === "loading") {
+    return {
+      identity: "probability:loading",
+      kind: "empty",
+      lines: ["Per-nucleotide probability", "Loading values…"],
+    };
+  }
+  if (!tracks) {
+    return {
+      identity: "probability:unavailable",
+      kind: "empty",
+      lines: ["Per-nucleotide probability", "Values are unavailable for this record."],
+    };
+  }
+  const index0 = clamp(position - 1, 0, tracks.length - 1);
+  return {
+    identity: `probability:${position}`,
+    kind: "empty",
+    lines: [
+      `pos ${position.toLocaleString()}`,
+      `P(0 / no PRF): ${formatPercent(safeProbability(tracks.noPrf[index0]))}`,
+      `P(-1 PRF): ${formatPercent(safeProbability(tracks.minus1[index0]))}`,
+      `P(+1 PRF): ${formatPercent(safeProbability(tracks.plus1[index0]))}`,
+    ],
   };
 }
 

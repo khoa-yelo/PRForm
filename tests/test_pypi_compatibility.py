@@ -12,7 +12,7 @@ import numpy as np
 
 from prform_web.annotations import apply_annotated_prf_sites, annotated_prf_sites_from_gff, seed_prf_products
 from prform_web.fasta import FastaRecord, parse_fasta_text
-from prform_web.main import _find_bundled_annotation_for_records
+from prform_web.main import _find_bundled_annotation_for_records, _load_web_example
 from prform_web.prediction import (
     _write_csv,
     _write_profiles_h5,
@@ -70,6 +70,24 @@ def _published_both_strands_record() -> dict:
 
 
 class PublishedPackageCompatibilityTests(unittest.TestCase):
+    def test_public_web_examples_load_the_packaged_fastas(self) -> None:
+        expected_examples = {
+            "influenza-plus1": "MH500918.1",
+            "khosta-minus1": "MZ190138.1",
+            "nanovirus-no-prf": "NC_",
+        }
+
+        for example_id, accession_prefix in expected_examples.items():
+            with self.subTest(example_id=example_id):
+                bundled_example = _load_web_example(example_id)
+                self.assertIsNotNone(bundled_example)
+                metadata, fasta_text = bundled_example
+                self.assertTrue(metadata["label"])
+                self.assertTrue(metadata["expected"])
+                self.assertIn(f">{accession_prefix}", fasta_text)
+
+        self.assertIsNone(_load_web_example("not-an-example"))
+
     def test_exact_bundled_fasta_match_gets_curated_named_annotation(self) -> None:
         fasta_text = (
             files("prform._data")

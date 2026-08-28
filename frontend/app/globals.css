@@ -119,6 +119,24 @@ button.action-confirmed {
   margin-bottom: 18px;
 }
 
+.brand-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 8px;
+}
+
+.brand-links a {
+  color: var(--accent-strong);
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.brand-links a:hover {
+  text-decoration: underline;
+}
+
 .logo {
   width: 72px;
   height: auto;
@@ -155,6 +173,53 @@ p,
   display: block;
   font-weight: 700;
   margin-bottom: 8px;
+}
+
+.example-panel {
+  background: #f7faf9;
+  border: 1px solid #d6e6e1;
+  border-radius: 7px;
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 12px;
+}
+
+.example-panel > div:first-child {
+  display: grid;
+  gap: 3px;
+}
+
+.example-panel strong {
+  color: #183c37;
+  font-size: 13px;
+}
+
+.example-panel span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.example-actions {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.example-button {
+  align-items: flex-start;
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 9px;
+  text-align: left;
+}
+
+.example-button strong,
+.example-button span {
+  display: block;
+  overflow-wrap: anywhere;
 }
 
 .mode-strip {
@@ -261,6 +326,129 @@ textarea {
   flex-direction: column;
   gap: 14px;
   align-self: start;
+}
+
+.option-note {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  margin: -7px 0 0 28px;
+}
+
+.help-shell {
+  display: grid;
+  gap: 14px;
+  margin: 0 auto;
+  max-width: 1080px;
+  padding: 28px 16px 48px;
+}
+
+.help-header {
+  align-items: flex-start;
+  display: flex;
+  gap: 18px;
+  justify-content: space-between;
+  padding: 4px 0 6px;
+}
+
+.help-header h1 {
+  margin-bottom: 8px;
+}
+
+.help-header p:last-child {
+  line-height: 1.5;
+  margin-bottom: 0;
+  max-width: 760px;
+}
+
+.help-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.help-card h2 {
+  margin-bottom: 10px;
+}
+
+.help-card li,
+.help-card dd {
+  color: #40505e;
+  line-height: 1.5;
+}
+
+.help-card li + li {
+  margin-top: 6px;
+}
+
+.help-card ol,
+.help-card ul {
+  margin-bottom: 0;
+  padding-left: 22px;
+}
+
+.help-card dl {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+}
+
+.help-card dl div {
+  border-top: 1px solid #e8edf1;
+  padding-top: 10px;
+}
+
+.help-card dl div:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.help-card dt {
+  color: #1d3441;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.help-card dd {
+  margin: 3px 0 0;
+}
+
+.help-card code {
+  background: #eef3f6;
+  border: 1px solid #d7e0e7;
+  border-radius: 4px;
+  display: inline;
+  font-size: 0.92em;
+  max-height: none;
+  padding: 1px 4px;
+}
+
+.help-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.help-note {
+  background: #f7faf9;
+  border-left: 3px solid var(--accent);
+  font-size: 13px;
+  line-height: 1.45;
+  margin: 14px 0 0;
+  padding: 9px 10px;
+}
+
+.help-footer {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 2px 0 0;
+}
+
+.help-footer a,
+.help-card a {
+  color: var(--accent-strong);
+  font-weight: 700;
 }
 
 .range-row {
@@ -693,24 +881,6 @@ th {
   background: #f08a24;
 }
 
-.probability-line-flank-minus {
-  stroke: #30349b;
-  stroke-dasharray: 5 4;
-}
-
-.probability-chart-legend .probability-line-flank-minus {
-  background: #30349b;
-}
-
-.probability-line-flank-plus {
-  stroke: #a84b07;
-  stroke-dasharray: 5 4;
-}
-
-.probability-chart-legend .probability-line-flank-plus {
-  background: #a84b07;
-}
-
 .probability-peak-marker line {
   stroke: #cf2f3a;
   stroke-dasharray: 3 4;
@@ -905,7 +1075,7 @@ th {
 
 .track-svg {
   width: 100%;
-  height: 690px;
+  height: 850px;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: #fbfcfd;
@@ -939,6 +1109,11 @@ th {
 .products-region {
   fill: #fcfbff;
   stroke: #d8d5e8;
+}
+
+.probability-region {
+  fill: #f8fbfd;
+  stroke: #cbdce7;
 }
 
 .frames-region {
@@ -975,6 +1150,49 @@ th {
 .product-section-badge rect {
   fill: rgba(252, 251, 255, 0.94);
   stroke: #d8d5e8;
+}
+
+.probability-section-badge rect {
+  fill: rgba(248, 251, 253, 0.96);
+  stroke: #cbdce7;
+}
+
+.probability-track-legend {
+  pointer-events: none;
+}
+
+.probability-track-legend > rect {
+  fill: rgba(248, 251, 253, 0.96);
+  stroke: #cbdce7;
+  stroke-width: 1;
+}
+
+.probability-track-legend text {
+  fill: #45596b;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.probability-track-grid {
+  stroke: #dce8ef;
+  stroke-width: 1;
+}
+
+.probability-track-axis {
+  stroke: #9eb1bf;
+  stroke-width: 1;
+}
+
+.probability-track-axis-label,
+.probability-track-caption,
+.probability-track-message {
+  fill: #526678;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.probability-track-line {
+  stroke-width: 1.8;
 }
 
 .axis {
@@ -1952,6 +2170,18 @@ code {
   }
 
   .product-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .example-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .help-header {
+    flex-direction: column;
+  }
+
+  .help-grid {
     grid-template-columns: 1fr;
   }
 

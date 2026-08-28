@@ -1,11 +1,28 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ChangeEvent, DragEvent, FormEvent, useRef, useState } from "react";
 
 import { apiJson } from "../lib/api";
 
 const DEFAULT_STATUS = "Paste FASTA text or choose a file.";
+
+type WebExample = {
+  id: "influenza-plus1" | "khosta-minus1" | "nanovirus-no-prf";
+  label: string;
+  expected: string;
+};
+
+type LoadedWebExample = WebExample & {
+  fasta_text: string;
+};
+
+const WEB_EXAMPLES: WebExample[] = [
+  { id: "influenza-plus1", label: "Influenza PA", expected: "+1 PRF near nt 582" },
+  { id: "khosta-minus1", label: "Khosta-2", expected: "-1 PRF near nt 13,248" },
+  { id: "nanovirus-no-prf", label: "Nanovirus", expected: "no PRF call" },
+];
 
 export function UploadForm() {
   const router = useRouter();
@@ -18,6 +35,7 @@ export function UploadForm() {
   const [topK, setTopK] = useState(3);
   const [status, setStatus] = useState(DEFAULT_STATUS);
   const [submitting, setSubmitting] = useState(false);
+  const [loadingExampleId, setLoadingExampleId] = useState<WebExample["id"] | null>(null);
   const [dragTarget, setDragTarget] = useState<null | "fasta" | "annotation">(null);
   const fastaInputRef = useRef<HTMLInputElement | null>(null);
   const annotationInputRef = useRef<HTMLInputElement | null>(null);
@@ -72,6 +90,26 @@ export function UploadForm() {
     setSelectedAnnotationFile(null);
     if (annotationInputRef.current) {
       annotationInputRef.current.value = "";
+    }
+  };
+
+  const loadExample = async (example: WebExample) => {
+    setLoadingExampleId(example.id);
+    setStatus(`Loading ${example.label} test data...`);
+    try {
+      const loaded = await apiJson<LoadedWebExample>(`/api/examples/${example.id}`);
+      setFile(null);
+      setAnnotationFile(null);
+      setFastaText(loaded.fasta_text);
+      setRunProkka(false);
+      setBothStrands(false);
+      if (fastaInputRef.current) fastaInputRef.current.value = "";
+      if (annotationInputRef.current) annotationInputRef.current.value = "";
+      setStatus(`Loaded ${loaded.label}: ${loaded.expected}. Prokka is off for this quick PRF test.`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not load the example FASTA.");
+    } finally {
+      setLoadingExampleId(null);
     }
   };
 
@@ -151,8 +189,33 @@ export function UploadForm() {
             <div>
               <h1>PRForm</h1>
               <p>Predict programmed ribosomal frameshift sites from viral FASTA.</p>
+              <div className="brand-links">
+                <a href="#examples">Try test data</a>
+                <Link href="/help/">Help &amp; interpret results</Link>
+              </div>
             </div>
           </div>
+
+          <section id="examples" className="example-panel" aria-labelledby="example-panel-title">
+            <div>
+              <strong id="example-panel-title">Try a test sequence</strong>
+              <span>Loads a packaged FASTA and its expected outcome before you run it.</span>
+            </div>
+            <div className="example-actions">
+              {WEB_EXAMPLES.map((example) => (
+                <button
+                  key={example.id}
+                  type="button"
+                  className="secondary-button example-button"
+                  disabled={loadingExampleId !== null}
+                  onClick={() => loadExample(example)}
+                >
+                  <strong>{example.label}</strong>
+                  <span>{loadingExampleId === example.id ? "Loading..." : example.expected}</span>
+                </button>
+              ))}
+            </div>
+          </section>
 
           <label className="field-label" htmlFor="fasta-text">Genome FASTA</label>
           <textarea
@@ -227,6 +290,9 @@ export function UploadForm() {
             />
             <span>Run Prokka annotation</span>
           </label>
+          <p className="option-note">
+            Prokka can return no features for some viral genomes. Upload a trusted GFF when curated annotation is available.
+          </p>
           <label className="check-row">
             <input type="checkbox" checked={runSixFrame} onChange={(event) => setRunSixFrame(event.target.checked)} />
             <span>Generate 6-frame translation</span>

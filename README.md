@@ -85,6 +85,16 @@ aws s3 sync out s3://YOUR_BUCKET_NAME
 
 Full infrastructure notes are in `AWS_DEPLOYMENT.md`.
 
+### Web test data and result guide
+
+The web submission page includes one-click packaged examples for an influenza
+`+1` PRF, Khosta-2 `-1` PRF, and a nanovirus no-PRF control. Each button
+loads the same fixture bundled in the pinned PyPI package and displays its
+expected outcome before submission. The public `/help/` page explains the
+input options, the `0` / `-1` / `+1` per-nucleotide probability tracks,
+no-PRF results, annotation behavior, the zoomed DNA/protein codon view, and
+the downloadable artifacts.
+
 ## Quick start
 
 ```bash
