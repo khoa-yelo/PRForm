@@ -12,6 +12,13 @@ type TrackBundle = {
   plus1: Float32Array;
 };
 
+type ClassProbabilityValues = {
+  noPrf: number | null;
+  minus1: number | null;
+  plus1: number | null;
+  anyPrf: number | null;
+};
+
 type ProbabilityTrackState = "loading" | "ready" | "unavailable";
 
 type SequencePayload = {
@@ -456,7 +463,7 @@ function SummaryPanel({
 
               <div className="record-metrics">
                 <div className="record-metric probability-metric">
-                  <span className="record-label">PRF Probability</span>
+                  <span className="record-label">Highest P(any PRF)</span>
                   <span className="probability-value">{formatPercent(record.sequence_prob)}</span>
                   <span className="probability-raw">{formatProb(record.sequence_prob)}</span>
                 </div>
@@ -722,6 +729,7 @@ function TrackPanel({
     : null;
   const validPeaks = record.top_peaks.filter(isValidPeak);
   const noPrfCall = validPeaks.length > 0 && !validPeaks.some(isPrfCall);
+  const selectedPeakClassProbabilities = classProbabilityValuesAtPosition(probabilityTracks, peak.pos);
   const visibleSixFrame = useMemo(
     () => buildVisibleSixFrame(activeSixFrame, view, trackRight),
     [activeSixFrame, view, trackRight]
@@ -928,6 +936,14 @@ function TrackPanel({
           <span>
             PRForm completed successfully; all {validPeaks.length} ranked candidate {validPeaks.length === 1 ? "position was" : "positions were"} classified as type 0 (no frameshift).
           </span>
+          {selectedPeakClassProbabilities ? (
+            <ClassProbabilitySummary
+              values={selectedPeakClassProbabilities}
+              label={`Selected rank #${peak.rank} at nt ${peak.pos.toLocaleString()} (pip class probabilities)`}
+            />
+          ) : probabilityTrackState === "loading" ? (
+            <span>Loading the pip class probabilities for the selected candidate…</span>
+          ) : null}
           {qualifyingOrfCount === 0 ? (
             <span>
               {record.length < MIN_SIX_FRAME_ORF_NT
@@ -953,7 +969,7 @@ function TrackPanel({
             <span className="peak-main">pos {nextPeak.pos.toLocaleString()}</span>
             <span className="peak-meta">
               {nextPeak.type === 0
-                ? `no PRF / score ${formatPercent(nextPeak.prob)}`
+                ? `no PRF / P(any PRF) ${formatPercent(nextPeak.prob)}`
                 : `shift ${labelType(nextPeak.type)} / site ${formatPercent(nextPeak.prob)}`}
             </span>
           </button>
@@ -1185,6 +1201,42 @@ function TrackPanel({
   );
 }
 
+function ClassProbabilitySummary({
+  values,
+  label,
+}: {
+  values: ClassProbabilityValues;
+  label?: string;
+}) {
+  return (
+    <div className="class-probability-summary">
+      {label ? <p>{label}</p> : null}
+      <dl>
+        <div>
+          <dt>P(0)</dt>
+          <dd>{formatPercent(values.noPrf)}</dd>
+          <span>no PRF</span>
+        </div>
+        <div>
+          <dt>P(−1)</dt>
+          <dd>{formatPercent(values.minus1)}</dd>
+          <span>−1 PRF</span>
+        </div>
+        <div>
+          <dt>P(+1)</dt>
+          <dd>{formatPercent(values.plus1)}</dd>
+          <span>+1 PRF</span>
+        </div>
+        <div>
+          <dt>P(any PRF)</dt>
+          <dd>{formatPercent(values.anyPrf)}</dd>
+          <span>P(−1) + P(+1)</span>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
 function ProbabilityTrack({
   tracks,
   state,
@@ -1340,7 +1392,7 @@ function RecordDetailsModal({
             <strong>{record.length.toLocaleString()} nt</strong>
           </div>
           <div>
-            <span>PRF Probability</span>
+            <span>Highest P(any PRF)</span>
             <strong>{formatProbabilityDetail(record.sequence_prob)}</strong>
           </div>
           {showWinningStrand ? (
@@ -1364,25 +1416,30 @@ function RecordDetailsModal({
             <tr>
               <th>Rank</th>
               <th>Position</th>
-              <th>Shift</th>
-              <th>Site Probability</th>
-              <th>-1 Flank</th>
-              <th>+1 Flank</th>
+              <th>Final Call</th>
+              <th>P(0)</th>
+              <th>P(−1)</th>
+              <th>P(+1)</th>
+              <th>P(any PRF)</th>
             </tr>
           </thead>
           <tbody>
-            {record.top_peaks.length > 0 ? record.top_peaks.map((peak) => (
-              <tr key={`${peak.rank}-${peak.pos}-${peak.type}`}>
-                <td>{peak.rank}</td>
-                <td>{peak.pos.toLocaleString()}</td>
-                <td>{peak.type === 0 ? "No PRF" : labelType(peak.type)}</td>
-                <td>{formatProbabilityDetail(peak.prob)}</td>
-                <td>{formatProbabilityDetail(peak.flank_minus1)}</td>
-                <td>{formatProbabilityDetail(peak.flank_plus1)}</td>
-              </tr>
-            )) : (
+            {record.top_peaks.length > 0 ? record.top_peaks.map((peak) => {
+              const probabilities = classProbabilityValuesAtPosition(tracks, peak.pos);
+              return (
+                <tr key={`${peak.rank}-${peak.pos}-${peak.type}`}>
+                  <td>{peak.rank}</td>
+                  <td>{peak.pos.toLocaleString()}</td>
+                  <td>{peak.type === 0 ? "0 / No PRF" : labelType(peak.type)}</td>
+                  <td>{formatProbabilityDetail(probabilities?.noPrf ?? null)}</td>
+                  <td>{formatProbabilityDetail(probabilities?.minus1 ?? null)}</td>
+                  <td>{formatProbabilityDetail(probabilities?.plus1 ?? null)}</td>
+                  <td>{formatProbabilityDetail(probabilities?.anyPrf ?? peak.prob)}</td>
+                </tr>
+              );
+            }) : (
               <tr>
-                <td colSpan={6}>No predicted sites were returned.</td>
+                <td colSpan={7}>No predicted sites were returned.</td>
               </tr>
             )}
           </tbody>
@@ -2216,14 +2273,16 @@ function FrameshiftPanel({
   return (
     <section className="panel-block">
       <div className="panel-header">
-        <h2>Frameshift Product</h2>
-        <button type="button" className={copyAck ? "action-confirmed" : ""} onClick={copyFusion} disabled={!product.fusion}>
-          {copyAck ? "Copied" : "Copy protein"}
-        </button>
+        <h2>{peak.type === 0 ? "Candidate Sequence Context" : "Frameshift Product"}</h2>
+        {peak.type === 0 ? null : (
+          <button type="button" className={copyAck ? "action-confirmed" : ""} onClick={copyFusion} disabled={!product.fusion}>
+            {copyAck ? "Copied" : "Copy protein"}
+          </button>
+        )}
       </div>
       {peak.type === 0 ? (
         <p className="exploratory-product-note">
-          This ranked position was classified as no PRF. The controls below are available for exploratory sequence inspection only.
+          No frameshift product was generated: this ranked position is a type-0 / no-PRF call. The translations below are exploratory sequence context, not a predicted fusion protein.
         </p>
       ) : null}
       <div className="control-grid">
@@ -2268,8 +2327,8 @@ function FrameshiftPanel({
         </div>
         <div className="product-card">
           <div className="product-card-title">
-            <h3>Downstream Product</h3>
-            <CopyIconButton value={product.downstream} label="Copy downstream product" />
+            <h3>{peak.type === 0 ? "Selected-frame Translation" : "Downstream Product"}</h3>
+            <CopyIconButton value={product.downstream} label={peak.type === 0 ? "Copy selected-frame translation" : "Copy downstream product"} />
           </div>
           <SequenceBox
             value={product.downstream}
@@ -2281,16 +2340,16 @@ function FrameshiftPanel({
         </div>
         <div className="product-card fusion-box">
           <div className="product-card-title">
-            <h3>Fusion Product</h3>
+            <h3>{peak.type === 0 ? "Hypothetical Fusion" : "Fusion Product"}</h3>
             <div className="product-card-actions">
-              <CopyIconButton value={product.fusion ? product.fusion.replace("|", "") : ""} label="Copy fusion product" />
+              <CopyIconButton value={product.fusion ? product.fusion.replace("|", "") : ""} label={peak.type === 0 ? "Copy hypothetical fusion" : "Copy fusion product"} />
               <button
                 type="button"
                 className={fusionAck ? "show-fusion-button action-confirmed" : "show-fusion-button"}
                 onClick={showFusion}
                 disabled={!product.fusion}
               >
-                {fusionAck ? "Shown" : "Show fusion"}
+                {fusionAck ? "Shown" : peak.type === 0 ? "Show hypothetical" : "Show fusion"}
               </button>
             </div>
           </div>
@@ -2879,6 +2938,23 @@ function splitTracks(buffer: ArrayBuffer, length: number): TrackBundle {
     noPrf: new Float32Array(buffer.slice(0, stride)),
     minus1: new Float32Array(buffer.slice(stride, stride * 2)),
     plus1: new Float32Array(buffer.slice(stride * 2, stride * 3)),
+  };
+}
+
+function classProbabilityValuesAtPosition(tracks: TrackBundle | null, position: number): ClassProbabilityValues | null {
+  if (!tracks || !Number.isSafeInteger(position)) return null;
+  const index = position - 1;
+  if (index < 0 || index >= tracks.length) return null;
+
+  const toProbability = (value: number | undefined) => Number.isFinite(value) ? clamp(value ?? 0, 0, 1) : null;
+  const noPrf = toProbability(tracks.noPrf[index]);
+  const minus1 = toProbability(tracks.minus1[index]);
+  const plus1 = toProbability(tracks.plus1[index]);
+  return {
+    noPrf,
+    minus1,
+    plus1,
+    anyPrf: minus1 === null || plus1 === null ? null : clamp(minus1 + plus1, 0, 1),
   };
 }
 
