@@ -1,5 +1,13 @@
+const configuredApiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "");
+
+// A static export is served by the same public origin as the API in production.
+// Keep the explicit environment variable for local split frontend/backend setups,
+// but never send production visitors to their own localhost when it is omitted.
 export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") || "http://localhost:8000";
+  configuredApiBaseUrl ||
+  (typeof window === "undefined" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
+    ? "http://localhost:8000"
+    : window.location.origin);
 
 export type JobOptions = {
   submission_mode: "predict" | "annotated";
