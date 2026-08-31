@@ -252,7 +252,7 @@ export function UploadForm() {
             ) : null}
           </div>
 
-          <label className="field-label" htmlFor="annotation-file">Trusted annotation GFF (optional)</label>
+          <label className="field-label" htmlFor="annotation-file">Annotation GFF (optional)</label>
           <div
             className={`drop-zone${dragTarget === "annotation" ? " active" : ""}`}
             onDragOver={(event) => onDropZoneDragOver(event, "annotation")}
@@ -291,7 +291,7 @@ export function UploadForm() {
             <span>Run Prokka annotation</span>
           </label>
           <p className="option-note">
-            Prokka can return no features for some viral genomes. Upload a trusted GFF when curated annotation is available.
+            Prokka may fail to annotate some viral genomes. Upload an annotation GFF file if available.
           </p>
           <label className="check-row">
             <input type="checkbox" checked={runSixFrame} onChange={(event) => setRunSixFrame(event.target.checked)} />
