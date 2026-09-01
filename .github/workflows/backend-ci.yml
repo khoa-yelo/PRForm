@@ -1,0 +1,62 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches: [aws]
+    paths:
+      - "prform_web/**"
+      - "prform_pkg/**"
+      - "annotations/**"
+      - "tests/**"
+      - "requirements-web.txt"
+      - "environment-web.yml"
+      - "Dockerfile"
+      - "docker-compose.aws.yml"
+      - ".github/workflows/backend-ci.yml"
+  push:
+    branches: [aws]
+    paths:
+      - "prform_web/**"
+      - "prform_pkg/**"
+      - "annotations/**"
+      - "tests/**"
+      - "requirements-web.txt"
+      - "environment-web.yml"
+      - "Dockerfile"
+      - "docker-compose.aws.yml"
+      - ".github/workflows/backend-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-web.txt
+            prform_pkg/pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-web.txt
+          python -m pip install -e "prform_pkg[dev]"
+
+      - name: Run backend tests
+        run: python -m pytest tests prform_pkg/tests -q
+
+      - name: Verify production image builds
+        run: docker build --tag prform-web:ci .
