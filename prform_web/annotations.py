@@ -8,14 +8,84 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_plus
 
+from .gff import ANNOTATION_FEATURE_TYPES
+
 
 def run_prokka_annotation(fasta_path: Path, output_dir: Path, threads: int) -> Path | None:
-    """Run the required Prokka wrapper. Failure is non-fatal by design."""
+    """Run Prokka and retry in metagenome mode when it emits no CDS rows.
+
+    Prokka can complete successfully while producing a header/FASTA-only GFF
+    for short or unusual viral genomes.  In that case, run Prodigal directly
+    in its less-strict metagenome mode and only return its GFF when it has real
+    annotation features.  Prokka 1.15.6 does not reliably forward
+    ``--metagenome`` to Prodigal, so calling Prodigal directly is required for
+    this fallback.  The retry directory is intentionally separate from the
+    normal Prokka output for diagnostics.
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
     if shutil.which("prokka") is None:
         (output_dir / "prokka_error.txt").write_text("prokka was not found on PATH.\n", encoding="utf-8")
         return None
 
+    cmd = _prokka_wrapper_command(fasta_path, output_dir, threads)
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        (output_dir / "prokka_error.txt").write_text(
+            (result.stdout or "") + "\n" + (result.stderr or ""),
+            encoding="utf-8",
+        )
+        return None
+
+    gff = output_dir / "prokka.gff"
+    if not gff.exists():
+        return None
+
+    normal_features, normal_cds = _gff_annotation_counts(gff)
+    if normal_cds:
+        return gff
+
+    prodigal = shutil.which("prodigal")
+    if prodigal is None:
+        if normal_features:
+            return gff
+        (output_dir / "prokka_error.txt").write_text(
+            "Prokka completed without CDS features and prodigal was not found for the metagenome fallback.\n",
+            encoding="utf-8",
+        )
+        return None
+
+    fallback_dir = output_dir / "metagenome"
+    fallback_dir.mkdir(parents=True, exist_ok=True)
+    fallback_gff = fallback_dir / "prokka.gff"
+    fallback_cmd = _prodigal_metagenome_command(prodigal, fasta_path, fallback_gff)
+    fallback = subprocess.run(fallback_cmd, capture_output=True, text=True, check=False)
+    fallback_features, fallback_cds = _gff_annotation_counts(fallback_gff)
+    if fallback.returncode == 0 and fallback_cds:
+        return fallback_gff
+
+    # Keep a non-CDS primary annotation if Prokka did create one, but never
+    # publish a header-only GFF as the job's annotation artifact.
+    if normal_features:
+        return gff
+
+    (output_dir / "prokka_error.txt").write_text(
+        "Prokka completed without CDS features; direct Prodigal metagenome fallback did not produce usable annotation features.\n"
+        f"normal_features={normal_features} normal_cds={normal_cds} "
+        f"fallback_features={fallback_features} fallback_cds={fallback_cds} "
+        f"fallback_returncode={fallback.returncode}\n"
+        + (fallback.stdout or "")
+        + "\n"
+        + (fallback.stderr or ""),
+        encoding="utf-8",
+    )
+    return None
+
+
+def _prokka_wrapper_command(
+    fasta_path: Path,
+    output_dir: Path,
+    threads: int,
+) -> list[str]:
     script = Path(__file__).resolve().parents[1] / "annotations" / "virus_annotate.py"
     cmd = [
         sys.executable,
@@ -30,15 +100,53 @@ def run_prokka_annotation(fasta_path: Path, output_dir: Path, threads: int) -> P
         "prokka",
         "-f",
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if result.returncode != 0:
-        (output_dir / "prokka_error.txt").write_text(
-            (result.stdout or "") + "\n" + (result.stderr or ""),
-            encoding="utf-8",
-        )
-        return None
-    gff = output_dir / "prokka.gff"
-    return gff if gff.exists() else None
+    return cmd
+
+
+def _prodigal_metagenome_command(prodigal: str, fasta_path: Path, gff_path: Path) -> list[str]:
+    """Build the direct Prodigal fallback command with an explicit meta mode."""
+    return [
+        prodigal,
+        "-i",
+        str(fasta_path),
+        "-o",
+        str(gff_path),
+        "-f",
+        "gff",
+        "-p",
+        "meta",
+        "-q",
+    ]
+
+
+def _gff_annotation_counts(gff_path: Path) -> tuple[int, int]:
+    """Return (annotation-feature rows, CDS rows), excluding the FASTA block."""
+    if not gff_path.exists():
+        return 0, 0
+
+    feature_count = 0
+    cds_count = 0
+    try:
+        lines = gff_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return 0, 0
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if line == "##FASTA":
+            break
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) < 9:
+            continue
+        feature_type = fields[2].strip()
+        if feature_type in ANNOTATION_FEATURE_TYPES:
+            feature_count += 1
+        if feature_type == "CDS":
+            cds_count += 1
+
+    return feature_count, cds_count
 
 
 def build_six_frame_json(fasta_path: Path, output_dir: Path) -> Path:

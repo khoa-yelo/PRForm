@@ -6,6 +6,10 @@ viral_data_all/
 clustering_results/
 mmseqs_db*
 
+# Local downloaded copy of a bundled example annotation; the packaged copy remains tracked.
+/GCA_031253115.1_ASM3125311v1_genomic.gff/
+/GCA_031253115.1_ASM3125311v1_genomic.gff.gz
+
 # OS generated files
 .DS_Store
 .DS_Store?

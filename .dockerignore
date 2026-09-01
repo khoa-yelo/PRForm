@@ -9,3 +9,7 @@ __pycache__/
 pytest-cache-files-*/
 var/
 frontend/
+
+# Local downloaded copy of a bundled example annotation; not needed in the image.
+/GCA_031253115.1_ASM3125311v1_genomic.gff/
+/GCA_031253115.1_ASM3125311v1_genomic.gff.gz
