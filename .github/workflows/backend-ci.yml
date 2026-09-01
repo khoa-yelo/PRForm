@@ -12,6 +12,7 @@ on:
       - "environment-web.yml"
       - "Dockerfile"
       - "docker-compose.aws.yml"
+      - "scripts/deploy-ec2.sh"
       - ".github/workflows/backend-ci.yml"
   push:
     branches: [aws]
@@ -24,19 +25,19 @@ on:
       - "environment-web.yml"
       - "Dockerfile"
       - "docker-compose.aws.yml"
+      - "scripts/deploy-ec2.sh"
       - ".github/workflows/backend-ci.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: backend-ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   test:
     runs-on: ubuntu-latest
+    concurrency:
+      group: backend-ci-${{ github.ref }}
+      cancel-in-progress: true
 
     steps:
       - uses: actions/checkout@v6
@@ -60,3 +61,102 @@ jobs:
 
       - name: Verify production image builds
         run: docker build --tag prform-web:ci .
+
+  deploy:
+    name: Deploy backend
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/aws'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: prform-production-deploy
+      cancel-in-progress: false
+
+    steps:
+      - name: Configure AWS credentials through GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v6.2.4
+        with:
+          role-to-assume: arn:aws:iam::034866041769:role/GitHubActionsPRFormDeploy
+          aws-region: us-east-1
+          allowed-account-ids: "034866041769"
+          role-session-name: prform-deploy-${{ github.run_id }}
+
+      - name: Start deployment through Systems Manager
+        id: deploy
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          remote_script="$(cat <<'REMOTE_SCRIPT'
+          set -Eeuo pipefail
+          sudo -H -u ubuntu -- bash -lc '
+            set -Eeuo pipefail
+            cd /home/ubuntu/PRForm
+            test -z "$(git status --porcelain)" || { echo "Refusing deployment: EC2 checkout has local changes." >&2; exit 1; }
+            GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin aws
+            git merge-base --is-ancestor "__GITHUB_SHA__" origin/aws
+            git checkout --quiet aws
+            git reset --hard "__GITHUB_SHA__"
+            bash scripts/deploy-ec2.sh
+          '
+          REMOTE_SCRIPT
+          )"
+          remote_script="${remote_script//__GITHUB_SHA__/$GITHUB_SHA}"
+          command_parameters="$(jq -nc --arg command "$remote_script" '{commands: [$command]}')"
+
+          command_id="$(aws ssm send-command \
+            --document-name AWS-RunShellScript \
+            --instance-ids i-0135c1e5793be1c43 \
+            --parameters "$command_parameters" \
+            --timeout-seconds 1800 \
+            --comment "PRForm deployment ${GITHUB_SHA}" \
+            --query 'Command.CommandId' \
+            --output text)"
+
+          echo "Started SSM command: $command_id"
+          echo "command_id=$command_id" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for deployment result
+        env:
+          COMMAND_ID: ${{ steps.deploy.outputs.command_id }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          for attempt in {1..180}; do
+            status="$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id i-0135c1e5793be1c43 \
+              --query 'Status' \
+              --output text 2>/dev/null || true)"
+
+            case "$status" in
+              Success)
+                aws ssm get-command-invocation \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id i-0135c1e5793be1c43 \
+                  --query '{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}' \
+                  --output json
+                exit 0
+                ;;
+              Failed|Cancelled|TimedOut|Cancelling)
+                aws ssm get-command-invocation \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id i-0135c1e5793be1c43 \
+                  --query '{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}' \
+                  --output json || true
+                exit 1
+                ;;
+              *)
+                echo "Waiting for deployment (status: ${status:-pending})"
+                sleep 10
+                ;;
+            esac
+          done
+
+          echo "Timed out waiting for SSM command $COMMAND_ID"
+          exit 1
