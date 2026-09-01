@@ -103,7 +103,7 @@ jobs:
           set -Eeuo pipefail
 
           remote_script="$(cat <<'REMOTE_SCRIPT'
-          set -Eeuo pipefail
+          set -eu
           sudo -H -u ubuntu -- bash -lc '
             set -Eeuo pipefail
             cd /home/ubuntu/PRForm
