@@ -12,7 +12,7 @@ on:
       - "environment-web.yml"
       - "Dockerfile"
       - "docker-compose.aws.yml"
-      - "scripts/deploy-ec2.sh"
+      - "scripts/**"
       - ".github/workflows/backend-ci.yml"
   push:
     branches: [aws]
@@ -25,7 +25,7 @@ on:
       - "environment-web.yml"
       - "Dockerfile"
       - "docker-compose.aws.yml"
-      - "scripts/deploy-ec2.sh"
+      - "scripts/**"
       - ".github/workflows/backend-ci.yml"
   workflow_dispatch:
 
@@ -96,49 +96,48 @@ jobs:
           allowed-account-ids: "034866041769"
           role-session-name: prform-deploy-${{ github.run_id }}
 
-      - name: Start deployment through Systems Manager
+      - name: Start detached deployment through Systems Manager
         id: deploy
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          remote_script="$(cat <<'REMOTE_SCRIPT'
-          set -eu
-          sudo -H -u ubuntu -- bash -lc '
-            set -Eeuo pipefail
-            cd /home/ubuntu/PRForm
-            test -z "$(git status --porcelain)" || { echo "Refusing deployment: EC2 checkout has local changes." >&2; exit 1; }
-            GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin aws
-            git merge-base --is-ancestor "__GITHUB_SHA__" origin/aws
-            git checkout --quiet aws
-            git reset --hard "__GITHUB_SHA__"
-            bash scripts/deploy-ec2.sh
-          '
+          bootstrap_script="$(cat <<'REMOTE_SCRIPT'
+          set -Eeuo pipefail
+          cd /home/ubuntu/PRForm
+          test -z "$(git status --porcelain)" || { echo "Refusing deployment: EC2 checkout has local changes." >&2; exit 1; }
+          GIT_TERMINAL_PROMPT=0 timeout 90 git fetch --no-tags origin aws
+          git merge-base --is-ancestor "__GITHUB_SHA__" origin/aws
+          git checkout --quiet aws
+          git reset --hard "__GITHUB_SHA__"
+          exec bash scripts/launch-deploy-ec2.sh "__GITHUB_SHA__"
           REMOTE_SCRIPT
           )"
-          remote_script="${remote_script//__GITHUB_SHA__/$GITHUB_SHA}"
-          command_parameters="$(jq -nc --arg command "$remote_script" '{commands: [$command]}')"
+          bootstrap_script="${bootstrap_script//__GITHUB_SHA__/$GITHUB_SHA}"
+          encoded_script="$(printf '%s' "$bootstrap_script" | base64 --wrap=0)"
+          bootstrap_command="printf '%s' '$encoded_script' | base64 --decode | sudo -H -u ubuntu -- bash -s"
+          command_parameters="$(jq -nc --arg command "$bootstrap_command" '{commands: [$command]}')"
 
           command_id="$(aws ssm send-command \
             --document-name AWS-RunShellScript \
             --instance-ids i-0135c1e5793be1c43 \
             --parameters "$command_parameters" \
-            --timeout-seconds 1800 \
-            --comment "PRForm deployment ${GITHUB_SHA}" \
+            --timeout-seconds 120 \
+            --comment "Start PRForm deployment ${GITHUB_SHA}" \
             --query 'Command.CommandId' \
             --output text)"
 
-          echo "Started SSM command: $command_id"
+          echo "Started deployment bootstrap command: $command_id"
           echo "command_id=$command_id" >> "$GITHUB_OUTPUT"
 
-      - name: Wait for deployment result
+      - name: Confirm deployment started
         env:
           COMMAND_ID: ${{ steps.deploy.outputs.command_id }}
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          for attempt in {1..180}; do
+          for attempt in {1..30}; do
             status="$(aws ssm get-command-invocation \
               --command-id "$COMMAND_ID" \
               --instance-id i-0135c1e5793be1c43 \
@@ -163,11 +162,88 @@ jobs:
                 exit 1
                 ;;
               *)
-                echo "Waiting for deployment (status: ${status:-pending})"
+                echo "Waiting for deployment bootstrap (status: ${status:-pending})"
+                sleep 2
+                ;;
+            esac
+          done
+
+          echo "Timed out waiting for SSM bootstrap command $COMMAND_ID"
+          exit 1
+
+      - name: Wait for background deployment result
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          run_short_ssm_command() {
+            local command="$1"
+            local command_parameters command_id status
+            command_parameters="$(jq -nc --arg command "$command" '{commands: [$command]}')"
+            command_id="$(aws ssm send-command \
+              --document-name AWS-RunShellScript \
+              --instance-ids i-0135c1e5793be1c43 \
+              --parameters "$command_parameters" \
+              --timeout-seconds 60 \
+              --comment "Read PRForm deployment status" \
+              --query 'Command.CommandId' \
+              --output text)"
+
+            for invocation_attempt in {1..15}; do
+              status="$(aws ssm get-command-invocation \
+                --command-id "$command_id" \
+                --instance-id i-0135c1e5793be1c43 \
+                --query 'Status' \
+                --output text 2>/dev/null || true)"
+
+              case "$status" in
+                Success)
+                  aws ssm get-command-invocation \
+                    --command-id "$command_id" \
+                    --instance-id i-0135c1e5793be1c43 \
+                    --query 'StandardOutputContent' \
+                    --output text
+                  return 0
+                  ;;
+                Failed|Cancelled|TimedOut|Cancelling)
+                  echo "SSM status command $command_id finished as $status" >&2
+                  aws ssm get-command-invocation \
+                    --command-id "$command_id" \
+                    --instance-id i-0135c1e5793be1c43 \
+                    --query '{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}' \
+                    --output json >&2 || true
+                  return 1
+                  ;;
+                *)
+                  sleep 2
+                  ;;
+              esac
+            done
+
+            echo "SSM status command $command_id did not complete promptly" >&2
+            return 1
+          }
+
+          deadline=$((SECONDS + 1800))
+          while (( SECONDS < deadline )); do
+            deployment_status="$(run_short_ssm_command 'cat /home/ubuntu/PRForm/var/deploy-status 2>/dev/null || true')"
+            echo "Deployment status: ${deployment_status:-not written yet}"
+
+            case "$deployment_status" in
+              "success $GITHUB_SHA")
+                exit 0
+                ;;
+              "failed $GITHUB_SHA")
+                echo "Deployment failed. Last 100 lines of the EC2 deployment log:" >&2
+                run_short_ssm_command 'tail -n 100 /home/ubuntu/PRForm/var/deploy.log 2>/dev/null || true' >&2 || true
+                exit 1
+                ;;
+              *)
                 sleep 10
                 ;;
             esac
           done
 
-          echo "Timed out waiting for SSM command $COMMAND_ID"
+          echo "Timed out waiting for background deployment of $GITHUB_SHA" >&2
+          run_short_ssm_command 'tail -n 100 /home/ubuntu/PRForm/var/deploy.log 2>/dev/null || true' >&2 || true
           exit 1
