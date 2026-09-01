@@ -23,6 +23,5 @@ printf 'running %s\n' "$expected_sha" > "$status_file"
 setsid bash "$project_dir/scripts/run-deploy-ec2.sh" "$expected_sha" \
   </dev/null > "$log_file" 2>&1 &
 deployment_pid=$!
-printf '%s\n' "$deployment_pid" > "$pid_file"
 
 echo "Started detached PRForm deployment (PID $deployment_pid)."

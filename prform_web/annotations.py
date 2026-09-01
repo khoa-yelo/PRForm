@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_plus
@@ -11,19 +14,36 @@ from urllib.parse import unquote_plus
 from .gff import ANNOTATION_FEATURE_TYPES
 
 
+# Prodigal's single-genome mode refuses contigs below this length.  Prokka
+# 1.15.6 has two defects that prevent its advertised --metagenome mode from
+# helping these inputs: it still selects Prodigal single mode, and its GNU
+# Parallel BLASTP pipe can fail before product annotation.  Keep this narrowly
+# scoped to a short sequence after ordinary Prokka produced no CDS features.
+_SHORT_SEQUENCE_PROKKA_MAX_NT = 20_000
+_PROKKA_PRODIGAL_MODE_BUG = "($totalbp >= 100000 && !$metagenome) || defined $prodigaltf"
+_PROKKA_PRODIGAL_MODE_FIX = "($totalbp >= 100000 && !$metagenome) || $prodigaltf"
+_PROKKA_PARALLEL_BLAST_BLOCK = re.compile(
+    r"(?m)^(?P<indent>[ \t]*)\"cat \\Q\$faa_name\\E \| \$\{PARALLELCMD\}\$paropts --block \$bsize --recstart '>' --pipe\"\.\s*\n"
+    r"\s*\" \$cmd > \\Q\$bls_name\\E 2> /dev/null\"\s*$"
+)
+
+
 def run_prokka_annotation(fasta_path: Path, output_dir: Path, threads: int) -> Path | None:
-    """Run Prokka and retry in metagenome mode when it emits no CDS rows.
+    """Run Prokka and handle short inputs that produce no CDS rows.
 
     Prokka can complete successfully while producing a header/FASTA-only GFF
-    for short or unusual viral genomes.  In that case, run Prodigal directly
-    in its less-strict metagenome mode and only return its GFF when it has real
-    annotation features.  Prokka 1.15.6 does not reliably forward
-    ``--metagenome`` to Prodigal, so calling Prodigal directly is required for
-    this fallback.  The retry directory is intentionally separate from the
-    normal Prokka output for diagnostics.
+    for short or unusual viral genomes.  For inputs below Prodigal's
+    single-genome minimum, a temporary compatibility copy of the installed
+    Prokka 1.15.6 launcher is used when its two known buggy source fragments
+    are present.  That copy selects Prodigal metagenome mode and serializes the
+    small BLASTP input, allowing normal Prokka product annotation.  It is never
+    installed or persisted.  If that compatibility retry cannot yield CDS
+    features, direct Prodigal metagenome mode remains the coordinate-only
+    fallback.  Retry directories are separate for diagnostics.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
-    if shutil.which("prokka") is None:
+    prokka = shutil.which("prokka")
+    if prokka is None:
         (output_dir / "prokka_error.txt").write_text("prokka was not found on PATH.\n", encoding="utf-8")
         return None
 
@@ -43,6 +63,15 @@ def run_prokka_annotation(fasta_path: Path, output_dir: Path, threads: int) -> P
     normal_features, normal_cds = _gff_annotation_counts(gff)
     if normal_cds:
         return gff
+
+    compatibility_gff = _run_short_sequence_prokka_compatibility(
+        prokka=prokka,
+        fasta_path=fasta_path,
+        output_dir=output_dir,
+        threads=threads,
+    )
+    if compatibility_gff is not None:
+        return compatibility_gff
 
     prodigal = shutil.which("prodigal")
     if prodigal is None:
@@ -85,6 +114,11 @@ def _prokka_wrapper_command(
     fasta_path: Path,
     output_dir: Path,
     threads: int,
+    *,
+    metagenome: bool = False,
+    prokka_executable: Path | None = None,
+    prokka_dbdir: Path | None = None,
+    strict_annotation: bool = False,
 ) -> list[str]:
     script = Path(__file__).resolve().parents[1] / "annotations" / "virus_annotate.py"
     cmd = [
@@ -100,6 +134,14 @@ def _prokka_wrapper_command(
         "prokka",
         "-f",
     ]
+    if metagenome:
+        cmd.append("--metagenome")
+    if prokka_executable is not None:
+        cmd += ["--prokka-executable", str(prokka_executable)]
+    if prokka_dbdir is not None:
+        cmd += ["--prokka-dbdir", str(prokka_dbdir)]
+    if strict_annotation:
+        cmd.append("--strict-annotation")
     return cmd
 
 
@@ -117,6 +159,134 @@ def _prodigal_metagenome_command(prodigal: str, fasta_path: Path, gff_path: Path
         "meta",
         "-q",
     ]
+
+
+def _run_short_sequence_prokka_compatibility(
+    *,
+    prokka: str,
+    fasta_path: Path,
+    output_dir: Path,
+    threads: int,
+) -> Path | None:
+    """Return a full Prokka short-sequence retry GFF when safely supported.
+
+    The source check deliberately makes this opt-in by exact launcher content:
+    another Prokka version takes the existing direct-Prodigal fallback instead.
+    """
+    if _fasta_nucleotide_count(fasta_path) > _SHORT_SEQUENCE_PROKKA_MAX_NT:
+        return None
+
+    prokka_dbdir = _prokka_database_dir(prokka)
+    if prokka_dbdir is None:
+        return None
+
+    launcher = _write_short_sequence_prokka_launcher(prokka, output_dir)
+    if launcher is None:
+        return None
+
+    compatibility_dir = output_dir / "metagenome-prokka"
+    try:
+        command = _prokka_wrapper_command(
+            fasta_path,
+            compatibility_dir,
+            threads,
+            metagenome=True,
+            prokka_executable=launcher,
+            prokka_dbdir=prokka_dbdir,
+            strict_annotation=True,
+        )
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+    except OSError as error:
+        compatibility_dir.mkdir(parents=True, exist_ok=True)
+        (compatibility_dir / "prokka_compat_error.txt").write_text(f"{error}\n", encoding="utf-8")
+        return None
+    finally:
+        launcher.unlink(missing_ok=True)
+
+    compatibility_gff = compatibility_dir / "prokka.gff"
+    compatibility_features, compatibility_cds = _gff_annotation_counts(compatibility_gff)
+    if result.returncode == 0 and compatibility_cds:
+        return compatibility_gff
+
+    compatibility_dir.mkdir(parents=True, exist_ok=True)
+    (compatibility_dir / "prokka_compat_error.txt").write_text(
+        f"returncode={result.returncode} features={compatibility_features} cds={compatibility_cds}\n"
+        + (result.stdout or "")
+        + "\n"
+        + (result.stderr or ""),
+        encoding="utf-8",
+    )
+    return None
+
+
+def _fasta_nucleotide_count(fasta_path: Path) -> int:
+    """Count non-header, non-whitespace FASTA characters without parsing IDs."""
+    try:
+        with fasta_path.open("r", encoding="utf-8", errors="replace") as handle:
+            return sum(
+                len("".join(line.split()))
+                for line in handle
+                if not line.lstrip().startswith(">")
+            )
+    except OSError:
+        return 0
+
+
+def _prokka_database_dir(prokka: str) -> Path | None:
+    """Locate the database used by the installed Prokka launcher.
+
+    The compatibility launcher lives in a job directory, so Prokka's ``FindBin``
+    default would otherwise look for a database beside that temporary file.
+    Prefer an explicitly configured database, then the standard Conda layout.
+    """
+    configured = os.getenv("PROKKA_DBDIR")
+    candidates = [Path(configured)] if configured else []
+    try:
+        candidates.append(Path(prokka).resolve().parent.parent / "db")
+    except OSError:
+        return None
+    return next((candidate for candidate in candidates if candidate.is_dir()), None)
+
+
+def _write_short_sequence_prokka_launcher(prokka: str, output_dir: Path) -> Path | None:
+    """Create a per-run patched Prokka 1.15.6 launcher, or return ``None``.
+
+    The replacement is deliberately exact and temporary.  It corrects the
+    empty-string ``defined`` check that forces Prodigal single mode and replaces
+    only Prokka's CDS BLASTP GNU Parallel pipe with its equivalent serial pipe.
+    The serial command preserves Prokka's default pairwise BLAST output, which
+    its existing ``Bio::SearchIO`` parser consumes unchanged.
+    """
+    try:
+        source = Path(prokka).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+    if source.count(_PROKKA_PRODIGAL_MODE_BUG) != 1:
+        return None
+    patched = source.replace(_PROKKA_PRODIGAL_MODE_BUG, _PROKKA_PRODIGAL_MODE_FIX)
+    def serial_block(match: re.Match[str]) -> str:
+        return (
+            f'{match.group("indent")}"cat \\Q$faa_name\\E | $cmd > \\Q$bls_name\\E '
+            '2> \\Q$outdir/$outname.stderr\\E"'
+        )
+
+    patched, parallel_replacements = _PROKKA_PARALLEL_BLAST_BLOCK.subn(serial_block, patched)
+    if parallel_replacements != 1:
+        return None
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    fd, launcher_name = tempfile.mkstemp(prefix="prokka-short-sequence-", suffix=".pl", dir=output_dir)
+    launcher = Path(launcher_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(patched)
+        original_mode = Path(prokka).stat().st_mode
+        launcher.chmod((original_mode & 0o777) | 0o100)
+    except OSError:
+        launcher.unlink(missing_ok=True)
+        return None
+    return launcher
 
 
 def _gff_annotation_counts(gff_path: Path) -> tuple[int, int]:

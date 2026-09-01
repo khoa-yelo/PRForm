@@ -24,8 +24,8 @@ from pathlib import Path
 # ────────────────────────────────────────────────────────────
 def run_prokka(args):
     """Run Prokka on any viral input (eukaryotic or phage)."""
-    exe = shutil.which("prokka")
-    if exe is None:
+    exe = args.prokka_executable or shutil.which("prokka")
+    if exe is None or not Path(exe).is_file():
         sys.exit("Error: prokka not found on PATH. Is Prokka installed and env activated?")
 
     input_path = Path(args.input)
@@ -50,6 +50,9 @@ def run_prokka(args):
     if args.metagenome:
         cmd.append("--metagenome")
 
+    if args.prokka_dbdir:
+        cmd += ["--dbdir", args.prokka_dbdir]
+
     if args.noanno:
         cmd.append("--noanno")
 
@@ -61,7 +64,7 @@ def run_prokka(args):
     print(f"Running Prokka:\n  {' '.join(cmd)}\n")
     result = subprocess.run(cmd)
     if result.returncode != 0:
-        if args.noanno:
+        if args.noanno or args.strict_annotation:
             sys.exit(f"Prokka exited with code {result.returncode}")
 
         print(
@@ -91,6 +94,16 @@ def main():
     parser.add_argument("--threads", type=int, default=4, help="CPU threads (default: 4).")
     parser.add_argument("--prefix", default=None, help="Output filename prefix (default: input stem).")
     parser.add_argument(
+        "--prokka-executable",
+        default=None,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--prokka-dbdir",
+        default=None,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
         "--metagenome",
         action="store_true",
         help="Enable metagenome mode (less strict gene filtering).",
@@ -99,6 +112,11 @@ def main():
         "--noanno",
         action="store_true",
         help='For CDS just set /product="unannotated protein".',
+    )
+    parser.add_argument(
+        "--strict-annotation",
+        action="store_true",
+        help=argparse.SUPPRESS,
     )
     parser.add_argument("-f", "--force", action="store_true", help="Overwrite output directory.")
 

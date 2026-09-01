@@ -137,7 +137,7 @@ jobs:
         run: |
           set -Eeuo pipefail
 
-          for attempt in {1..30}; do
+          for attempt in {1..75}; do
             status="$(aws ssm get-command-invocation \
               --command-id "$COMMAND_ID" \
               --instance-id i-0135c1e5793be1c43 \
@@ -189,7 +189,7 @@ jobs:
               --query 'Command.CommandId' \
               --output text)"
 
-            for invocation_attempt in {1..15}; do
+            for invocation_attempt in {1..40}; do
               status="$(aws ssm get-command-invocation \
                 --command-id "$command_id" \
                 --instance-id i-0135c1e5793be1c43 \
@@ -226,7 +226,11 @@ jobs:
 
           deadline=$((SECONDS + 1800))
           while (( SECONDS < deadline )); do
-            deployment_status="$(run_short_ssm_command 'cat /home/ubuntu/PRForm/var/deploy-status 2>/dev/null || true')"
+            if ! deployment_status="$(run_short_ssm_command 'cat /home/ubuntu/PRForm/var/deploy-status 2>/dev/null || true')"; then
+              echo "Could not read deployment status yet; retrying."
+              sleep 10
+              continue
+            fi
             echo "Deployment status: ${deployment_status:-not written yet}"
 
             case "$deployment_status" in
