@@ -85,6 +85,27 @@ Upload `frontend/out` to S3:
 aws s3 sync out s3://YOUR_BUCKET_NAME --delete
 ```
 
+### Windows frontend deployment helper
+
+For the configured PRForm production targets, use the checked-in PowerShell
+helper from the repository root instead of manually copying the commands:
+
+```powershell
+.\scripts\deploy-frontend.ps1
+```
+
+It opens the AWS CLI browser login (unless `-SkipLogin` is supplied), verifies
+the expected AWS account, S3 bucket, and CloudFront distribution before it
+uploads, builds the static frontend, synchronizes the dedicated frontend
+bucket, and invalidates CloudFront. It accepts either root or IAM/role browser
+sessions, but routine deployment should use a least-privilege IAM identity.
+
+Preview the S3 changes without uploading or invalidating CloudFront:
+
+```powershell
+.\scripts\deploy-frontend.ps1 -DryRun
+```
+
 S3 static website settings:
 
 - Enable static website hosting.
