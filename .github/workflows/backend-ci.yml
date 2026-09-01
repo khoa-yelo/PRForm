@@ -59,6 +59,17 @@ jobs:
       - name: Run backend tests
         run: python -m pytest tests prform_pkg/tests -q
 
+      # Prokka and its Conda dependencies make the production image large. These
+      # directories contain unused tools on GitHub's disposable hosted runner.
+      - name: Free runner disk space before image build
+        run: |
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/share/boost
+          docker system prune --all --force --volumes
+          df -h
+
       - name: Verify production image builds
         run: docker build --tag prform-web:ci .
 
