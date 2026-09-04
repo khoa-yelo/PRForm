@@ -9,6 +9,13 @@
   --accent-strong: #0b4d44;
   --blue: #2563ad;
   --orange: #c66a24;
+  --prf-reference: #009e73;
+  --prf-reference-stroke: #006b4f;
+  --prf-minus-one: #0072b2;
+  --prf-minus-one-stroke: #004c78;
+  --prf-plus-one: #e69f00;
+  --prf-plus-one-stroke: #8a5f00;
+  --prf-marker: #26323d;
   --product-sequence-height: 96px;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -857,45 +864,37 @@ th {
   vector-effect: non-scaling-stroke;
 }
 
-.probability-line-no-prf {
-  stroke: #64748b;
-}
-
-.probability-chart-legend .probability-line-no-prf {
-  background: #64748b;
-}
-
 .probability-line-minus {
-  stroke: #5d62d8;
+  stroke: var(--prf-minus-one);
 }
 
 .probability-chart-legend .probability-line-minus {
-  background: #5d62d8;
+  background: var(--prf-minus-one);
 }
 
 .probability-line-plus {
-  stroke: #f08a24;
+  stroke: var(--prf-plus-one);
 }
 
 .probability-chart-legend .probability-line-plus {
-  background: #f08a24;
+  background: var(--prf-plus-one);
 }
 
 .probability-peak-marker line {
-  stroke: #cf2f3a;
+  stroke: var(--prf-marker);
   stroke-dasharray: 3 4;
   stroke-width: 1.3;
   vector-effect: non-scaling-stroke;
 }
 
 .probability-peak-marker circle {
-  fill: #cf2f3a;
+  fill: var(--prf-marker);
   stroke: #ffffff;
   stroke-width: 1.4;
 }
 
 .probability-peak-marker text {
-  fill: #cf2f3a;
+  fill: var(--prf-marker);
   font-size: 11px;
   font-weight: 800;
 }
@@ -1205,20 +1204,10 @@ th {
   stroke: #cbdce7;
 }
 
-.probability-track-legend {
-  pointer-events: none;
-}
-
-.probability-track-legend > rect {
-  fill: rgba(248, 251, 253, 0.96);
-  stroke: #cbdce7;
+.probability-track-lane-bg {
+  fill: rgba(255, 255, 255, 0.82);
+  stroke: #cad8e2;
   stroke-width: 1;
-}
-
-.probability-track-legend text {
-  fill: #45596b;
-  font-size: 11px;
-  font-weight: 600;
 }
 
 .probability-track-grid {
@@ -1231,16 +1220,30 @@ th {
   stroke-width: 1;
 }
 
-.probability-track-axis-label,
-.probability-track-caption,
 .probability-track-message {
   fill: #526678;
   font-size: 11px;
   font-weight: 600;
 }
 
-.probability-track-line {
-  stroke-width: 1.8;
+.probability-track-row-label {
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.probability-label-minus {
+  fill: #334155;
+}
+
+.probability-label-plus {
+  fill: #334155;
+}
+
+.probability-track-bars {
+  fill: none;
+  opacity: 0.92;
+  stroke-linecap: butt;
+  vector-effect: non-scaling-stroke;
 }
 
 .axis {
@@ -1286,32 +1289,15 @@ th {
   stroke-width: 2;
 }
 
-.feature-plus.frame-0 {
-  fill: #4cae93;
+.feature-glyph.feature-plus,
+.feature-glyph.feature-minus {
+  fill: var(--prf-reference);
+  stroke: var(--prf-reference-stroke);
 }
 
-.feature-plus.frame-1 {
-  fill: #e09a5b;
-}
-
-.feature-plus.frame-2 {
-  fill: #9d98c9;
-}
-
-.feature-minus.frame-0 {
-  fill: #8fbf5d;
-}
-
-.feature-minus.frame-1 {
-  fill: #dd68a9;
-}
-
-.feature-minus.frame-2 {
-  fill: #c8a466;
-}
-
-.feature-other {
-  fill: #7da7c9;
+.feature-glyph.feature-plus:hover,
+.feature-glyph.feature-minus:hover {
+  stroke: #000000;
 }
 
 .feature-label {
@@ -1678,7 +1664,7 @@ th {
 }
 
 .product-slip-line {
-  stroke: #cf2f3a;
+  stroke: var(--prf-marker);
   stroke-dasharray: 4 4;
   stroke-width: 1.6;
 }
@@ -1693,7 +1679,7 @@ th {
 }
 
 .product-slip-label {
-  fill: #cf2f3a;
+  fill: var(--prf-marker);
 }
 
 .product-scale-label {
@@ -1716,34 +1702,30 @@ th {
   cursor: pointer;
 }
 
-.product-no-shift {
-  fill: #3b93d1;
-  stroke: #145b91;
-}
-
+.product-no-shift,
 .product-upstream {
-  fill: #1faa82;
-  stroke: #087055;
+  fill: var(--prf-reference);
+  stroke: var(--prf-reference-stroke);
 }
 
 .product-minus {
-  fill: #5d62d8;
-  stroke: #30349b;
+  fill: var(--prf-minus-one);
+  stroke: var(--prf-minus-one-stroke);
 }
 
 .product-plus {
-  fill: #f08a24;
-  stroke: #a84b07;
+  fill: var(--prf-plus-one);
+  stroke: var(--prf-plus-one-stroke);
 }
 
 .selected-product-row .product-bar {
   opacity: 0.96;
-  stroke: #c4362f;
+  stroke: var(--prf-marker);
   stroke-width: 2;
 }
 
 .selected-product-label {
-  fill: #c4362f;
+  fill: var(--prf-marker);
 }
 
 .zoomed-codon-track {

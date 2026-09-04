@@ -339,13 +339,21 @@ def build_results(records: list[dict[str, Any]], job_id: str) -> list[dict[str, 
         accession = record["accession_id"]
         top_peaks = []
         for peak in record["top"]:
-            if int(peak["pos"]) < 1:
+            position = int(peak["pos"])
+            if position < 1:
                 continue
+            no_prf_prob, minus1_prf_prob, plus1_prf_prob = _class_probabilities_at_position(
+                record,
+                position,
+            )
             top_peaks.append(
                 {
                     "rank": len(top_peaks) + 1,
-                    "pos": int(peak["pos"]),
+                    "pos": position,
                     "prob": _safe_float(peak["prob"]),
+                    "no_PRF_prob": no_prf_prob,
+                    "minus1_PRF_prob": minus1_prf_prob,
+                    "plus1_PRF_prob": plus1_prf_prob,
                     "type": int(peak["type"]),
                     "flank_minus1": _safe_float(peak["flank_minus1"]),
                     "flank_plus1": _safe_float(peak["flank_plus1"]),
@@ -368,6 +376,22 @@ def build_results(records: list[dict[str, Any]], job_id: str) -> list[dict[str, 
             }
         )
     return payload_records
+
+
+def _class_probabilities_at_position(
+    record: dict[str, Any],
+    position: int,
+) -> tuple[float | None, float | None, float | None]:
+    """Return the three PRForm class probabilities at a 1-based position."""
+    tracks = np.asarray(record.get("cal_probs_3", []), dtype=np.float32)
+    index = position - 1
+    if tracks.ndim != 2 or tracks.shape[0] != 3 or index < 0 or index >= tracks.shape[1]:
+        return None, None, None
+    return (
+        _safe_float(tracks[0, index]),
+        _safe_float(tracks[1, index]),
+        _safe_float(tracks[2, index]),
+    )
 
 
 def write_results_json(output_dir: Path, payload: dict[str, Any]) -> Path:

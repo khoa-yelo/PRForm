@@ -32,7 +32,11 @@ export type JobStatus = {
 export type Peak = {
   rank: number;
   pos: number;
+  /** Backward-compatible P(any PRF) ranking score: P(-1) + P(+1). */
   prob: number | null;
+  no_PRF_prob?: number | null;
+  minus1_PRF_prob?: number | null;
+  plus1_PRF_prob?: number | null;
   type: -1 | 0 | 1;
   flank_minus1: number | null;
   flank_plus1: number | null;

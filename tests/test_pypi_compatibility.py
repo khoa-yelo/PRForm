@@ -169,6 +169,11 @@ class PublishedPackageCompatibilityTests(unittest.TestCase):
         payload = build_results(records, "job-1")
         self.assertEqual(payload[0]["top_peaks"][1]["type"], 0)
         self.assertIsNone(payload[0]["top_peaks"][0]["flank_minus1"])
+        first_peak = payload[0]["top_peaks"][0]
+        self.assertAlmostEqual(first_peak["no_PRF_prob"], 0.70)
+        self.assertAlmostEqual(first_peak["minus1_PRF_prob"], 0.05)
+        self.assertAlmostEqual(first_peak["plus1_PRF_prob"], 0.25)
+        self.assertAlmostEqual(first_peak["prob"], 0.30)
 
         with tempfile.TemporaryDirectory() as temporary_directory:
             output_dir = Path(temporary_directory)
@@ -215,6 +220,11 @@ class PublishedPackageCompatibilityTests(unittest.TestCase):
         self.assertIsNone(record["rev"])
         self.assertNotIn("strand", legacy_record)
 
+        payload_peak = build_results([record], "legacy-job")[0]["top_peaks"][0]
+        self.assertAlmostEqual(payload_peak["no_PRF_prob"], 0.7)
+        self.assertAlmostEqual(payload_peak["minus1_PRF_prob"], 0.2)
+        self.assertAlmostEqual(payload_peak["plus1_PRF_prob"], 0.1)
+
     def test_reverse_winner_preserves_published_coordinates_and_class_channels(self) -> None:
         published_record = _published_both_strands_record()
 
@@ -252,6 +262,9 @@ class PublishedPackageCompatibilityTests(unittest.TestCase):
         payload = build_results([record], "job-reverse")
         self.assertEqual(payload[0]["strand"], "-")
         self.assertEqual(payload[0]["top_peaks"][0]["pos"], 4)
+        self.assertAlmostEqual(payload[0]["top_peaks"][0]["no_PRF_prob"], 0.10)
+        self.assertAlmostEqual(payload[0]["top_peaks"][0]["minus1_PRF_prob"], 0.85)
+        self.assertAlmostEqual(payload[0]["top_peaks"][0]["plus1_PRF_prob"], 0.05)
 
     def test_both_strands_csv_and_h5_keep_flat_winner_and_orientation_views(self) -> None:
         published_record = _published_both_strands_record()
@@ -349,11 +362,23 @@ class PublishedPackageCompatibilityTests(unittest.TestCase):
             self.assertEqual(site["type"], -1)
             self.assertEqual(site["strand"], "-")
 
+            forward_tracks = np.tile(
+                np.array([[0.8], [0.1], [0.1]], dtype=np.float32),
+                (1, 300),
+            )
+            reverse_tracks = np.tile(
+                np.array([[0.1], [0.85], [0.05]], dtype=np.float32),
+                (1, 300),
+            )
             records = [
                 {
                     "accession_id": "virus",
+                    "length": 300,
                     "strand": "+",
                     "sequence_prob": 0.1,
+                    "cal_probs_3": forward_tracks,
+                    "fwd": {"cal_probs_3": forward_tracks},
+                    "rev": {"cal_probs_3": reverse_tracks},
                     "top": [],
                 }
             ]
@@ -366,6 +391,14 @@ class PublishedPackageCompatibilityTests(unittest.TestCase):
         self.assertEqual(records[0]["top"][0]["type"], -1)
         self.assertEqual(records[0]["top"][0]["source"], "gff_ribosomal_slippage")
         self.assertEqual(records[0]["top"][1]["pos"], -1)
+        np.testing.assert_array_equal(records[0]["cal_probs_3"], reverse_tracks)
+
+        payload_peak = build_results(records, "annotated-minus")[0]["top_peaks"][0]
+        self.assertEqual(payload_peak["source"], "gff_ribosomal_slippage")
+        self.assertEqual(payload_peak["prob"], 1.0)
+        self.assertAlmostEqual(payload_peak["no_PRF_prob"], 0.1)
+        self.assertAlmostEqual(payload_peak["minus1_PRF_prob"], 0.85)
+        self.assertAlmostEqual(payload_peak["plus1_PRF_prob"], 0.05)
 
     def test_seed_products_filters_annotations_to_the_winning_strand(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

@@ -85,9 +85,9 @@ export default function HelpPage() {
       <section className="help-card">
         <h2>Genome Track</h2>
         <ul>
-          <li><strong>Annotation rows</strong> show features from the supplied or generated GFF. “No annotated features” means that GFF has no usable feature rows.</li>
-          <li><strong>Frameshift products</strong> show the selected 0, -1, and +1 reading frames around the current position.</li>
-          <li><strong>PRF probability per nucleotide</strong> plots P(0 / no PRF), P(-1 PRF), and P(+1 PRF) on the same 0–100% scale. Hover a position to read all three values.</li>
+          <li><strong>Annotation rows</strong> show stranded coding features from the supplied or generated GFF on separate + and − rows. Unstranded and noncoding features are omitted from this compact genome view.</li>
+          <li><strong>Frameshift products</strong> use green for the annotated/original frame and the shared sequence before the slip site, blue after a -1 shift, and orange after a +1 shift.</li>
+          <li><strong>PRF probability per nucleotide</strong> shows separate P(-1 PRF) and P(+1 PRF) bar tracks. Taller bars indicate a higher class probability at that nucleotide.</li>
           <li><strong>6-frame ORFs and stops</strong> is independent of the annotation GFF, so it remains useful when annotation is empty.</li>
           <li>Use <strong>Zoom in</strong> or the mouse wheel. At close zoom, aligned DNA triplets and translated amino acids appear directly in the upper Frameshift products rows.</li>
         </ul>

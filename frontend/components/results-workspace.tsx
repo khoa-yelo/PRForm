@@ -91,7 +91,7 @@ type ProductContextOption = {
 type VisibleAnnotationFeature = AnnotationFeature & {
   x: number;
   width: number;
-  row: "+" | "-" | "other";
+  row: "+" | "-";
   frame: 0 | 1 | 2;
   lane: number;
   segments?: VisibleFeatureSegment[];
@@ -223,10 +223,8 @@ const FEATURE_HIT_BOTTOM = FEATURE_REGION_Y + FEATURE_REGION_HEIGHT;
 const FEATURE_PEAK_TOP = 22;
 const FEATURE_PEAK_BOTTOM = FEATURE_HIT_BOTTOM;
 const FEATURE_PLUS_AXIS_Y = 72;
-const FEATURE_OTHER_AXIS_Y = 118;
 const FEATURE_MINUS_AXIS_Y = 164;
 const FEATURE_PLUS_GLYPH_Y = 62;
-const FEATURE_OTHER_GLYPH_Y = 118;
 const FEATURE_MINUS_GLYPH_Y = 162;
 const FEATURE_LANE_GAP_Y = 18;
 const PRODUCTS_REGION_Y = 202;
@@ -246,10 +244,12 @@ const PROBABILITY_REGION_Y = 338;
 const PROBABILITY_REGION_HEIGHT = 146;
 const PROBABILITY_BADGE_Y = PROBABILITY_REGION_Y + 8;
 const PROBABILITY_BADGE_TEXT_Y = PROBABILITY_BADGE_Y + 17;
-const PROBABILITY_LEGEND_Y = PROBABILITY_REGION_Y + 11;
-const PROBABILITY_PLOT_TOP = PROBABILITY_REGION_Y + 45;
-const PROBABILITY_PLOT_HEIGHT = 84;
-const PROBABILITY_PLOT_BOTTOM = PROBABILITY_PLOT_TOP + PROBABILITY_PLOT_HEIGHT;
+const PROBABILITY_PLOT_TOP = PROBABILITY_REGION_Y + 43;
+const PROBABILITY_LANE_HEIGHT = 37;
+const PROBABILITY_LANE_GAP = 9;
+const PROBABILITY_MINUS_BASELINE = PROBABILITY_PLOT_TOP + PROBABILITY_LANE_HEIGHT;
+const PROBABILITY_PLUS_TOP = PROBABILITY_MINUS_BASELINE + PROBABILITY_LANE_GAP;
+const PROBABILITY_PLUS_BASELINE = PROBABILITY_PLUS_TOP + PROBABILITY_LANE_HEIGHT;
 const FRAMES_REGION_Y = 498;
 const FRAMES_REGION_HEIGHT = 250;
 const FRAME_BADGE_Y = FRAMES_REGION_Y + 8;
@@ -479,11 +479,7 @@ function SummaryPanel({
                   ) : top ? (
                     <>
                       <strong>pos {top.pos.toLocaleString()}</strong>
-                      <span>
-                        {top.type === 0
-                          ? `no PRF / score ${formatPercent(top.prob)}`
-                          : `shift ${labelType(top.type)} / site ${formatPercent(top.prob)}`}
-                      </span>
+                      <span>{peakPredictionSummary(top)}</span>
                     </>
                   ) : (
                     <strong>None</strong>
@@ -567,9 +563,12 @@ function TrackPanel({
       .then((text) => {
         if (cancelled) return;
         const parsed = parseGffFeatures(text);
+        const recordFeatures = featuresForRecord(parsed, record.accession_id);
         setFeatures(parsed);
-        if (parsed.length === 0) {
+        if (recordFeatures.length === 0) {
           setFeatureMessage("No annotated features were found in the annotation file.");
+        } else if (!recordFeatures.some((feature) => featureRow(feature) !== null)) {
+          setFeatureMessage("No stranded coding features are available for the + / - annotation rows.");
         }
       })
       .catch(() => {
@@ -967,11 +966,7 @@ function TrackPanel({
           >
             <span className="peak-rank">#{nextPeak.rank}</span>
             <span className="peak-main">pos {nextPeak.pos.toLocaleString()}</span>
-            <span className="peak-meta">
-              {nextPeak.type === 0
-                ? `no PRF / P(any PRF) ${formatPercent(nextPeak.prob)}`
-                : `shift ${labelType(nextPeak.type)} / site ${formatPercent(nextPeak.prob)}`}
-            </span>
+            <span className="peak-meta">{peakPredictionSummary(nextPeak)}</span>
           </button>
         ))}
       </div>
@@ -1104,7 +1099,6 @@ function TrackPanel({
           state={probabilityTrackState}
           view={view}
           trackRight={trackRight}
-          svgWidth={svgWidth}
         />
 
         {record.top_peaks.map((nextPeak, index) => {
@@ -1242,22 +1236,35 @@ function ProbabilityTrack({
   state,
   view,
   trackRight,
-  svgWidth,
 }: {
   tracks: TrackBundle | null;
   state: ProbabilityTrackState;
   view: ViewWindow;
   trackRight: number;
-  svgWidth: number;
 }) {
-  const series = tracks ? [
-    { key: "no-prf", label: "0 / no PRF", values: tracks.noPrf, className: "probability-line-no-prf" },
-    { key: "minus1", label: "-1 PRF", values: tracks.minus1, className: "probability-line-minus" },
-    { key: "plus1", label: "+1 PRF", values: tracks.plus1, className: "probability-line-plus" },
-  ] : [];
   const visibleStart0 = tracks ? clamp(view.start - 1, 0, tracks.length) : 0;
   const visibleEnd0 = tracks ? clamp(view.end, visibleStart0, tracks.length) : 0;
-  const maxPoints = Math.min(1600, Math.max(480, Math.round((trackRight - TRACK_LEFT) * 1.25)));
+  const maxBars = Math.min(1400, Math.max(360, Math.round(trackRight - TRACK_LEFT)));
+  const series = tracks ? [
+    {
+      key: "minus1",
+      label: "P(-1 PRF)",
+      points: downsampleWindow(tracks.minus1, visibleStart0, visibleEnd0, maxBars),
+      laneTop: PROBABILITY_PLOT_TOP,
+      baseline: PROBABILITY_MINUS_BASELINE,
+      className: "probability-line-minus",
+      labelClassName: "probability-label-minus",
+    },
+    {
+      key: "plus1",
+      label: "P(+1 PRF)",
+      points: downsampleWindow(tracks.plus1, visibleStart0, visibleEnd0, maxBars),
+      laneTop: PROBABILITY_PLUS_TOP,
+      baseline: PROBABILITY_PLUS_BASELINE,
+      className: "probability-line-plus",
+      labelClassName: "probability-label-plus",
+    },
+  ] : [];
   const message = state === "loading"
     ? "Loading per-nucleotide probability values…"
     : "Per-nucleotide probability values are unavailable for this record.";
@@ -1268,56 +1275,58 @@ function ProbabilityTrack({
         <rect x="78" y={PROBABILITY_BADGE_Y} width="204" height="26" rx="7" />
         <text x="92" y={PROBABILITY_BADGE_TEXT_Y}>PRF probability per nucleotide</text>
       </g>
-      <g
-        className="probability-track-legend"
-        aria-hidden="true"
-        transform={`translate(${Math.max(TRACK_LEFT + 216, svgWidth - 340)} ${PROBABILITY_LEGEND_Y})`}
-      >
-        <rect x="0" y="0" width="300" height="22" rx="7" />
-        {series.map((nextSeries, index) => (
-          <g key={nextSeries.key} transform={`translate(${12 + index * 94} 0)`}>
-            <line x1="0" y1="11" x2="18" y2="11" className={`probability-line ${nextSeries.className}`} />
-            <text x="24" y="15">{nextSeries.label}</text>
-          </g>
-        ))}
-      </g>
       {tracks ? (
-        <>
-          {[1, 0.5, 0].map((tick) => {
-            const y = PROBABILITY_PLOT_BOTTOM - tick * PROBABILITY_PLOT_HEIGHT;
-            return (
-              <g key={tick}>
-                <line x1={TRACK_LEFT} y1={y} x2={trackRight} y2={y} className="probability-track-grid" />
-                <text x={TRACK_LEFT - 10} y={y + 4} textAnchor="end" className="probability-track-axis-label">
-                  {Math.round(tick * 100)}%
-                </text>
-              </g>
-            );
-          })}
-          <line x1={TRACK_LEFT} y1={PROBABILITY_PLOT_TOP} x2={TRACK_LEFT} y2={PROBABILITY_PLOT_BOTTOM} className="probability-track-axis" />
-          <line x1={TRACK_LEFT} y1={PROBABILITY_PLOT_BOTTOM} x2={trackRight} y2={PROBABILITY_PLOT_BOTTOM} className="probability-track-axis" />
+        <g className="probability-bar-tracks">
           {series.map((nextSeries) => (
-            <path
-              key={nextSeries.key}
-              d={pathForVisible(
-                downsampleWindow(nextSeries.values, visibleStart0, visibleEnd0, maxPoints),
-                view,
-                PROBABILITY_PLOT_BOTTOM,
-                PROBABILITY_PLOT_HEIGHT,
-                trackRight
-              )}
-              className={`probability-line probability-track-line ${nextSeries.className}`}
-            >
-              <title>{nextSeries.label}</title>
-            </path>
+            <g key={nextSeries.key}>
+              <rect
+                x={TRACK_LEFT}
+                y={nextSeries.laneTop}
+                width={trackRight - TRACK_LEFT}
+                height={PROBABILITY_LANE_HEIGHT}
+                className="probability-track-lane-bg"
+              />
+              <line
+                x1={TRACK_LEFT}
+                y1={nextSeries.laneTop + PROBABILITY_LANE_HEIGHT / 2}
+                x2={trackRight}
+                y2={nextSeries.laneTop + PROBABILITY_LANE_HEIGHT / 2}
+                className="probability-track-grid"
+              />
+              <line
+                x1={TRACK_LEFT}
+                y1={nextSeries.baseline}
+                x2={trackRight}
+                y2={nextSeries.baseline}
+                className="probability-track-axis"
+              />
+              <text
+                x={ROW_LABEL_X}
+                y={nextSeries.laneTop + PROBABILITY_LANE_HEIGHT / 2 + 4}
+                textAnchor="middle"
+                className={`probability-track-row-label ${nextSeries.labelClassName}`}
+              >
+                {nextSeries.label}
+              </text>
+              <path
+                d={probabilityBarsPath(
+                  nextSeries.points,
+                  view,
+                  nextSeries.baseline,
+                  PROBABILITY_LANE_HEIGHT,
+                  trackRight
+                )}
+                className={`probability-track-bars ${nextSeries.className}`}
+                strokeWidth={probabilityBarStrokeWidth(nextSeries.points.length, trackRight)}
+              >
+                <title>{nextSeries.label}</title>
+              </path>
+            </g>
           ))}
-        </>
+        </g>
       ) : (
         <text x={TRACK_LEFT} y={PROBABILITY_REGION_Y + 91} className="probability-track-message">{message}</text>
       )}
-      <text x={ROW_LABEL_X} y={PROBABILITY_REGION_Y + 100} textAnchor="middle" className="probability-track-caption">
-        0–100%
-      </text>
     </g>
   );
 }
@@ -1431,9 +1440,9 @@ function RecordDetailsModal({
                   <td>{peak.rank}</td>
                   <td>{peak.pos.toLocaleString()}</td>
                   <td>{peak.type === 0 ? "0 / No PRF" : labelType(peak.type)}</td>
-                  <td>{formatProbabilityDetail(probabilities?.noPrf ?? null)}</td>
-                  <td>{formatProbabilityDetail(probabilities?.minus1 ?? null)}</td>
-                  <td>{formatProbabilityDetail(probabilities?.plus1 ?? null)}</td>
+                  <td>{formatProbabilityDetail(probabilities?.noPrf ?? peak.no_PRF_prob ?? null)}</td>
+                  <td>{formatProbabilityDetail(probabilities?.minus1 ?? peak.minus1_PRF_prob ?? null)}</td>
+                  <td>{formatProbabilityDetail(probabilities?.plus1 ?? peak.plus1_PRF_prob ?? null)}</td>
                   <td>{formatProbabilityDetail(probabilities?.anyPrf ?? peak.prob)}</td>
                 </tr>
               );
@@ -1474,7 +1483,6 @@ function ProbabilityLinePlot({ tracks, peaks }: { tracks: TrackBundle; peaks: Pe
   const zoomWidth = plotLeft + zoomPlotWidth + plotRight;
   const plotHeight = height - plotTop - plotBottom;
   const series = [
-    { key: "no-prf", label: "P(0 / no PRF)", values: tracks.noPrf, className: "probability-line-no-prf" },
     { key: "minus1", label: "P(-1 PRF)", values: tracks.minus1, className: "probability-line-minus" },
     { key: "plus1", label: "P(+1 PRF)", values: tracks.plus1, className: "probability-line-plus" },
   ];
@@ -1506,7 +1514,7 @@ function ProbabilityLinePlot({ tracks, peaks }: { tracks: TrackBundle; peaks: Pe
         <div className="probability-chart-copy">
           <strong>Scrollable probability track</strong>
           <span>
-            Scroll left/right to inspect the full record. The x-axis is absolute nucleotide position; each line is one probability array with one value per nucleotide.
+            Scroll left/right to inspect the full record. The x-axis is absolute nucleotide position; the two tracks show P(-1 PRF) and P(+1 PRF) at every nucleotide.
           </span>
         </div>
         {renderLegend()}
@@ -1567,16 +1575,16 @@ function ProbabilityLinePlot({ tracks, peaks }: { tracks: TrackBundle; peaks: Pe
             {visiblePeaks.map(({ peak, index0 }) => {
               const x = xForFullIndex(index0);
               const value = probabilityAtPeak(tracks, peak);
-              const y = yForValue(value);
+              const y = value === null ? plotTop + 12 : yForValue(value);
               const labelX = clamp(x + 7, plotLeft + 4, fullWidth - plotRight - 20);
               const labelY = clamp(y - 8 - ((peak.rank - 1) % 3) * 12, plotTop + 12, plotTop + plotHeight - 4);
               return (
                 <g key={`${peak.rank}-${peak.pos}-${peak.type}`} className="probability-peak-marker">
                   <title>
-                    Rank {peak.rank}, pos {peak.pos.toLocaleString()}, shift {labelType(peak.type)}, probability {formatProbabilityDetail(peak.prob)}
+                    Rank {peak.rank}, pos {peak.pos.toLocaleString()}, {peakPredictionSummary(peak)}
                   </title>
                   <line x1={x} y1={plotTop} x2={x} y2={plotTop + plotHeight} />
-                  <circle cx={x} cy={y} r="4" />
+                  {value === null ? null : <circle cx={x} cy={y} r="4" />}
                   <text x={labelX} y={labelY}>#{peak.rank}</text>
                 </g>
               );
@@ -1591,7 +1599,7 @@ function ProbabilityLinePlot({ tracks, peaks }: { tracks: TrackBundle; peaks: Pe
             {visiblePeaks.map(({ peak }) => (
               <span key={`${peak.rank}-${peak.pos}-${peak.type}-summary`}>
                 <strong>#{peak.rank}</strong>
-                pos {peak.pos.toLocaleString()}, shift {labelType(peak.type)}, {formatProbabilityDetail(peak.prob)}
+                pos {peak.pos.toLocaleString()}, {peakPredictionSummary(peak)}
               </span>
             ))}
           </div>
@@ -1670,16 +1678,16 @@ function ProbabilityLinePlot({ tracks, peaks }: { tracks: TrackBundle; peaks: Pe
           {zoomPeaks.map(({ peak, index0 }) => {
             const x = xForZoomIndex(index0);
             const value = probabilityAtPeak(tracks, peak);
-            const y = yForValue(value);
+            const y = value === null ? plotTop + 12 : yForValue(value);
             const labelX = clamp(x + 7, plotLeft + 4, zoomWidth - plotRight - 20);
             const labelY = clamp(y - 8 - ((peak.rank - 1) % 3) * 12, plotTop + 12, plotTop + plotHeight - 4);
             return (
               <g key={`${peak.rank}-${peak.pos}-${peak.type}-zoom`} className="probability-peak-marker">
                 <title>
-                  Rank {peak.rank}, pos {peak.pos.toLocaleString()}, shift {labelType(peak.type)}, probability {formatProbabilityDetail(peak.prob)}
+                  Rank {peak.rank}, pos {peak.pos.toLocaleString()}, {peakPredictionSummary(peak)}
                 </title>
                 <line x1={x} y1={plotTop} x2={x} y2={plotTop + plotHeight} />
-                <circle cx={x} cy={y} r="4" />
+                {value === null ? null : <circle cx={x} cy={y} r="4" />}
                 <text x={labelX} y={labelY}>#{peak.rank}</text>
               </g>
             );
@@ -1906,7 +1914,6 @@ function FeatureRows({
 }) {
   const rows: Array<{ row: VisibleAnnotationFeature["row"]; label: string; y: number }> = [
     { row: "+", label: "+ strand", y: FEATURE_PLUS_AXIS_Y },
-    { row: "other", label: "other features", y: FEATURE_OTHER_AXIS_Y },
     { row: "-", label: "- strand", y: FEATURE_MINUS_AXIS_Y },
   ];
   const spacedFeatures = layoutFeatureLabels(features, trackRight);
@@ -1941,7 +1948,7 @@ function FeatureRows({
 function FeatureGlyph({ feature }: { feature: VisibleAnnotationFeature }) {
   const height = featureRowHeight(feature.row);
   const half = height / 2;
-  const className = `feature-glyph feature-${feature.row === "other" ? "other" : feature.strand === "+" ? "plus" : "minus"} frame-${feature.frame}`;
+  const className = `feature-glyph feature-${feature.strand === "+" ? "plus" : "minus"} frame-${feature.frame}`;
   const label = featureDisplayName(feature);
   const segments = feature.segments?.length
     ? feature.segments
@@ -2027,7 +2034,7 @@ function FeatureSegmentGlyph({
   const showSegmentPlusArrowHead = showPlusArrowHead && isVisibleFeatureEnd;
   const showSegmentMinusArrowHead = showMinusArrowHead && isVisibleFeatureStart;
 
-  if (feature.row === "other" || width < 12 || (!showSegmentPlusArrowHead && !showSegmentMinusArrowHead)) {
+  if (width < 12 || (!showSegmentPlusArrowHead && !showSegmentMinusArrowHead)) {
     return (
       <rect x={x} y={y - half} width={width} height={height} rx="2" className={className} />
     );
@@ -2042,7 +2049,7 @@ function FeatureSegmentGlyph({
 
 function layoutFeatureLabels(features: VisibleAnnotationFeature[], trackRight: number) {
   const placedFeatures = features.map((feature) => ({ ...feature }));
-  const rows: VisibleAnnotationFeature["row"][] = ["+", "other", "-"];
+  const rows: VisibleAnnotationFeature["row"][] = ["+", "-"];
 
   for (const row of rows) {
     let previousRight = TRACK_LEFT;
@@ -2099,7 +2106,6 @@ function featureTrackLabelGroupKey(feature: VisibleAnnotationFeature, index: num
 }
 
 function shouldShowFeatureLabel(feature: VisibleAnnotationFeature) {
-  if (feature.row === "other") return feature.width >= 96;
   return feature.width >= 34;
 }
 
@@ -2125,20 +2131,13 @@ function estimateFeatureLabelWidth(label: string) {
   return label.length * FEATURE_LABEL_CHAR_WIDTH + FEATURE_LABEL_PADDING;
 }
 
-function featureRowY(row: VisibleAnnotationFeature["row"]) {
-  if (row === "+") return FEATURE_PLUS_AXIS_Y;
-  if (row === "other") return FEATURE_OTHER_AXIS_Y;
-  return FEATURE_MINUS_AXIS_Y;
-}
-
 function featureGlyphY(feature: Pick<VisibleAnnotationFeature, "row" | "lane">) {
   if (feature.row === "+") return FEATURE_PLUS_GLYPH_Y - feature.lane * FEATURE_LANE_GAP_Y;
-  if (feature.row === "-") return FEATURE_MINUS_GLYPH_Y + feature.lane * FEATURE_LANE_GAP_Y;
-  return FEATURE_OTHER_GLYPH_Y;
+  return FEATURE_MINUS_GLYPH_Y + feature.lane * FEATURE_LANE_GAP_Y;
 }
 
-function featureRowHeight(row: VisibleAnnotationFeature["row"]) {
-  return row === "other" ? 10 : 16;
+function featureRowHeight(_row: VisibleAnnotationFeature["row"]) {
+  return 16;
 }
 
 function FrameshiftPanel({
@@ -2981,15 +2980,19 @@ function downsampleWindow(values: Float32Array, start: number, end: number, maxP
   return points;
 }
 
-function pathForVisible(points: Array<{ index: number; value: number }>, view: ViewWindow, baseline: number, height: number, trackRight = TRACK_RIGHT) {
+function probabilityBarsPath(points: Array<{ index: number; value: number }>, view: ViewWindow, baseline: number, height: number, trackRight = TRACK_RIGHT) {
   if (!points.length) return "";
   return points
-    .map((point, index) => {
+    .map((point) => {
       const x = positionToX(point.index + 1, view, trackRight);
       const y = baseline - safeProbability(point.value) * height;
-      return `${index === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`;
+      return `M ${x.toFixed(2)} ${baseline.toFixed(2)} V ${y.toFixed(2)}`;
     })
     .join(" ");
+}
+
+function probabilityBarStrokeWidth(pointCount: number, trackRight = TRACK_RIGHT) {
+  return clamp(((trackRight - TRACK_LEFT) / Math.max(1, pointCount)) * 0.82, 1, 8);
 }
 
 function probabilityLinePath(
@@ -3024,7 +3027,7 @@ function probabilityAtPeak(tracks: TrackBundle, peak: Peak) {
   const index0 = clamp(peak.pos - 1, 0, tracks.length - 1);
   if (peak.type === -1) return safeProbability(tracks.minus1[index0]);
   if (peak.type === 1) return safeProbability(tracks.plus1[index0]);
-  return safeProbability(tracks.noPrf[index0]);
+  return null;
 }
 
 function computeFrameshiftProducts(
@@ -4100,6 +4103,7 @@ function firstPresent(attributes: Record<string, string>, keys: string[]) {
 
 function buildVisibleFeatures(features: AnnotationFeature[], accessionId: string, view: ViewWindow, trackRight = TRACK_RIGHT) {
   const projectedFeatures = featuresForRecord(features, accessionId)
+    .filter((feature) => featureRow(feature) !== null)
     .filter((feature) => featureDisplayEnd(feature) >= view.start && featureDisplayStart(feature) <= view.end)
     .sort((a, b) => (
       featureRowRank(a) - featureRowRank(b)
@@ -4114,7 +4118,7 @@ function buildVisibleFeatures(features: AnnotationFeature[], accessionId: string
       const x2 = clamp(positionToX(displayEnd, view, trackRight), TRACK_LEFT, trackRight);
       return {
         ...feature,
-        row: featureRow(feature),
+        row: feature.strand === "-" ? "-" as const : "+" as const,
         frame: featureFrame(feature),
         lane: 0,
         x: Math.min(x1, x2),
@@ -4130,8 +4134,6 @@ function assignVisibleFeatureLanes(features: VisibleAnnotationFeature[], view: V
   const previousByRow = new Map<VisibleAnnotationFeature["row"], Array<{ start: number; end: number }>>();
 
   return features.map((feature) => {
-    if (feature.row === "other") return feature;
-
     const displayStart = featureDisplayStart(feature);
     const displayEnd = featureDisplayEnd(feature);
     const visibleStart = Math.max(displayStart, view.start);
@@ -4224,7 +4226,6 @@ function probabilityTrackTooltipContent(
     kind: "empty",
     lines: [
       `pos ${position.toLocaleString()}`,
-      `P(0 / no PRF): ${formatPercent(safeProbability(tracks.noPrf[index0]))}`,
       `P(-1 PRF): ${formatPercent(safeProbability(tracks.minus1[index0]))}`,
       `P(+1 PRF): ${formatPercent(safeProbability(tracks.plus1[index0]))}`,
     ],
@@ -4305,6 +4306,7 @@ function featuresForRecord(features: AnnotationFeature[], accessionId: string) {
 
 function featureAtPosition(features: AnnotationFeature[], accessionId: string, position: number) {
   return featuresForRecord(features, accessionId)
+    .filter((feature) => featureRow(feature) !== null)
     .filter((feature) => featureDisplayStart(feature) <= position && featureDisplayEnd(feature) >= position)
     .sort((a, b) => (
       featureRowRank(a) - featureRowRank(b)
@@ -4312,16 +4314,16 @@ function featureAtPosition(features: AnnotationFeature[], accessionId: string, p
     ))[0] ?? null;
 }
 
-function featureRow(feature: AnnotationFeature): VisibleAnnotationFeature["row"] {
+function featureRow(feature: AnnotationFeature): VisibleAnnotationFeature["row"] | null {
   if (isCodingFeature(feature) && feature.strand === "+") return "+";
   if (isCodingFeature(feature) && feature.strand === "-") return "-";
-  return "other";
+  return null;
 }
 
 function featureRowRank(feature: AnnotationFeature) {
   const row = featureRow(feature);
   if (row === "+") return 0;
-  if (row === "other") return 1;
+  if (row === "-") return 1;
   return 2;
 }
 
@@ -4394,6 +4396,26 @@ function labelType(type: Peak["type"]) {
   if (type === -1) return "-1";
   if (type === 1) return "+1";
   return "0";
+}
+
+function peakClassProbability(peak: Peak): number | null | undefined {
+  if (peak.type === -1) return peak.minus1_PRF_prob;
+  if (peak.type === 1) return peak.plus1_PRF_prob;
+  return peak.no_PRF_prob;
+}
+
+function peakPredictionSummary(peak: Peak) {
+  if (peak.source === "gff_ribosomal_slippage") {
+    return `annotated shift ${labelType(peak.type)}`;
+  }
+
+  const call = peak.type === 0 ? "no PRF" : `shift ${labelType(peak.type)}`;
+  const probability = peakClassProbability(peak);
+  if (probability !== undefined) {
+    const probabilityLabel = peak.type === 0 ? "P(0)" : `P(${labelType(peak.type)} PRF)`;
+    return `${call} / ${probabilityLabel} ${formatPercent(probability)}`;
+  }
+  return `${call} / P(any PRF) ${formatPercent(peak.prob)}`;
 }
 
 function isValidPeak(peak: Peak) {

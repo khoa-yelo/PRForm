@@ -424,6 +424,12 @@ def apply_annotated_prf_sites(records: list[dict[str, Any]], gff_path: Path | No
         selected_strand = winner_strand if matching_sites else str(sites[0].get("strand", "+"))
         strand_sites = matching_sites or [site for site in sites if site.get("strand") == selected_strand]
         curated = strand_sites[:top_k]
+        if selected_strand != winner_strand:
+            selected_view = record.get("rev" if selected_strand == "-" else "fwd")
+            if isinstance(selected_view, dict):
+                for key in ("cal_probs_3", "flank_minus1", "flank_plus1"):
+                    if key in selected_view:
+                        record[key] = selected_view[key]
         record["top"] = curated + [_empty_peak() for _ in range(max(0, top_k - len(curated)))]
         record["strand"] = "-" if selected_strand == "-" else "+"
         record["sequence_prob"] = max(float(record.get("sequence_prob") or 0), max(float(site["prob"]) for site in sites))
