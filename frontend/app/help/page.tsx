@@ -37,6 +37,10 @@ export default function HelpPage() {
           <h2>Input and options</h2>
           <dl>
             <div>
+              <dt>Top-K peaks</dt>
+              <dd>Enter a positive whole number or use the up/down arrows. There is no fixed 10-peak limit. Requests exceeding the longest input sequence are reduced to its number of positions. Candidates may still be classified as no PRF; larger counts increase processing time and download size.</dd>
+            </div>
+            <div>
               <dt>Genome FASTA</dt>
               <dd>One or more nucleotide records in FASTA format.</dd>
             </div>
@@ -96,11 +100,12 @@ export default function HelpPage() {
       <section className="help-card">
         <h2>Downloads</h2>
         <ul>
-          <li><strong>CSV</strong> contains record summaries and top-ranked candidate positions.</li>
+          <li><strong>CSV</strong> contains top-ranked positions, types, and separate <code>minus1_PRF_prob</code> and <code>plus1_PRF_prob</code> values. Add the two probabilities at a position to obtain P(PRF); there is no separate sequence-probability column.</li>
           <li><strong>H5</strong> contains full per-nucleotide arrays named <code>no_PRF_prob</code>, <code>minus1_PRF_prob</code>, and <code>plus1_PRF_prob</code>.</li>
           <li><strong>Annotation GFF</strong>, when present, is the annotation used in the Genome Track.</li>
           <li><strong>Six frame</strong> contains the generated translations and stop-codon context.</li>
         </ul>
+        <p>Previously saved downloads retain their original format. Submit a new job to generate updated CSV, H5, and ZIP files.</p>
       </section>
 
       <p className="help-footer">

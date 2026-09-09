@@ -228,14 +228,13 @@ def _write_csv(records: list[dict[str, Any]], path: Path, top_k: int) -> None:
         raise ValueError("No records to write; input FASTA produced no usable sequences.")
 
     both_strands = _has_strand_views(records)
-    fields = ["accession_id", "length", "strand", "sequence_prob"]
+    fields = ["accession_id", "length", "strand"]
     for k in range(1, top_k + 1):
         fields += [
             f"top{k}_pos",
-            f"top{k}_prob",
+            f"top{k}_minus1_PRF_prob",
+            f"top{k}_plus1_PRF_prob",
             f"top{k}_type",
-            f"top{k}_flank_minus1",
-            f"top{k}_flank_plus1",
         ]
     if both_strands:
         fields += _strand_peak_fields(top_k)
@@ -248,23 +247,32 @@ def _write_csv(records: list[dict[str, Any]], path: Path, top_k: int) -> None:
                 "accession_id": record["accession_id"],
                 "length": record["length"],
                 "strand": _normalize_strand(record.get("strand")),
-                "sequence_prob": record["sequence_prob"],
             }
             for k in range(1, top_k + 1):
-                peak = record["top"][k - 1]
-                row[f"top{k}_pos"] = peak["pos"]
-                row[f"top{k}_prob"] = peak["prob"]
-                row[f"top{k}_type"] = peak["type"]
-                row[f"top{k}_flank_minus1"] = peak["flank_minus1"]
-                row[f"top{k}_flank_plus1"] = peak["flank_plus1"]
+                peak = _export_peak(record, record["top"][k - 1])
+                for key, value in peak.items():
+                    row[f"top{k}_{key}"] = value
             if both_strands:
                 for prefix in ("fwd", "rev"):
                     for k, peak in enumerate(_peaks_for_view(record, prefix, top_k), start=1):
+                        peak = _export_peak(record.get(prefix) or {}, peak)
                         row[f"{prefix}_top{k}_pos"] = peak["pos"]
                         row[f"{prefix}_top{k}_minus1_PRF_prob"] = peak["minus1_PRF_prob"]
                         row[f"{prefix}_top{k}_plus1_PRF_prob"] = peak["plus1_PRF_prob"]
                         row[f"{prefix}_top{k}_type"] = peak["type"]
             writer.writerow(row)
+
+
+def _export_peak(view: dict[str, Any], peak: dict[str, Any]) -> dict[str, Any]:
+    """Use the same per-position tracks as the UI, not legacy summary scores."""
+    position = int(peak["pos"])
+    _, minus1, plus1 = _class_probabilities_at_position(view, position)
+    return {
+        "pos": position,
+        "minus1_PRF_prob": _float_or_nan(minus1),
+        "plus1_PRF_prob": _float_or_nan(plus1),
+        "type": peak["type"],
+    }
 
 
 def _write_profiles_h5(records: list[dict[str, Any]], path: Path, top_k: int) -> None:
@@ -283,25 +291,24 @@ def _write_profiles_h5(records: list[dict[str, Any]], path: Path, top_k: int) ->
             data=np.array([_normalize_strand(record.get("strand")) for record in records], dtype=object),
             dtype=string_dtype,
         )
-        records_group.create_dataset(
-            "sequence_prob",
-            data=np.asarray([record["sequence_prob"] for record in records], dtype=np.float32),
-        )
         for k in range(1, top_k + 1):
+            peaks = [_export_peak(record, record["top"][k - 1]) for record in records]
             for key, dtype in [
                 ("pos", np.int64),
-                ("prob", np.float32),
+                ("minus1_PRF_prob", np.float32),
+                ("plus1_PRF_prob", np.float32),
                 ("type", np.int8),
-                ("flank_minus1", np.float32),
-                ("flank_plus1", np.float32),
             ]:
                 records_group.create_dataset(
                     f"top{k}_{key}",
-                    data=np.asarray([record["top"][k - 1][key] for record in records], dtype=dtype),
+                    data=np.asarray([peak[key] for peak in peaks], dtype=dtype),
                 )
         if both_strands:
             for prefix in ("fwd", "rev"):
-                per_record_peaks = [_peaks_for_view(record, prefix, top_k) for record in records]
+                per_record_peaks = [
+                    [_export_peak(record.get(prefix) or {}, peak) for peak in _peaks_for_view(record, prefix, top_k)]
+                    for record in records
+                ]
                 for k in range(1, top_k + 1):
                     for key, dtype in [
                         ("pos", np.int64),

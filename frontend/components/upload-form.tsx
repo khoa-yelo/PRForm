@@ -32,7 +32,7 @@ export function UploadForm() {
   const [runProkka, setRunProkka] = useState(true);
   const [runSixFrame, setRunSixFrame] = useState(true);
   const [bothStrands, setBothStrands] = useState(false);
-  const [topK, setTopK] = useState(3);
+  const [topK, setTopK] = useState("3");
   const [status, setStatus] = useState(DEFAULT_STATUS);
   const [submitting, setSubmitting] = useState(false);
   const [loadingExampleId, setLoadingExampleId] = useState<WebExample["id"] | null>(null);
@@ -146,6 +146,11 @@ export function UploadForm() {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    const requestedTopK = Number(topK);
+    if (!Number.isSafeInteger(requestedTopK) || requestedTopK < 1) {
+      setStatus("Enter a positive whole number for Top-K peaks.");
+      return;
+    }
     setSubmitting(true);
     setStatus("Creating job...");
     try {
@@ -165,7 +170,7 @@ export function UploadForm() {
           run_prokka: annotationFile ? false : runProkka,
           run_six_frame: runSixFrame,
           both_strands: bothStrands,
-          top_k: topK,
+          top_k: requestedTopK,
         })
       );
       const response = await apiJson<{ job_id: string }>("/api/jobs", { method: "POST", body: form });
@@ -301,11 +306,23 @@ export function UploadForm() {
             <input type="checkbox" checked={bothStrands} onChange={(event) => setBothStrands(event.target.checked)} />
             <span>Score both strands (about 2× runtime)</span>
           </label>
-          <label className="range-row" htmlFor="top-k">
-            <span>Top-K peaks</span>
-            <strong>{topK}</strong>
-          </label>
-          <input id="top-k" type="range" min="1" max="10" value={topK} onChange={(event) => setTopK(Number(event.target.value))} />
+          <div className="top-k-control">
+            <label htmlFor="top-k">Top-K peaks</label>
+            <input
+              id="top-k"
+              type="number"
+              min="1"
+              step="1"
+              required
+              aria-describedby="top-k-help"
+              value={topK}
+              onChange={(event) => setTopK(event.target.value)}
+            />
+          </div>
+          <p id="top-k-help" className="option-note">
+            Type a positive whole number or use the up/down arrows. Returns up to that many ranked candidates
+            per sequence, limited by available positions. Larger values increase processing time and download size.
+          </p>
 
           <div className="status-line">{status}</div>
           <button className="primary-button" disabled={!canSubmit || submitting}>

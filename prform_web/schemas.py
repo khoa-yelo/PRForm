@@ -11,7 +11,7 @@ class JobOptions(BaseModel):
     run_prokka: bool = True
     run_six_frame: bool = True
     both_strands: bool = False
-    top_k: int = Field(default=3, ge=1, le=10)
+    top_k: int = Field(default=3, ge=1)
 
 
 class CreateJobResponse(BaseModel):

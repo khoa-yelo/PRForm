@@ -318,6 +318,8 @@ async def create_job(
     effective_options = parsed_options.model_copy(
         update={
             "run_prokka": parsed_options.run_prokka and annotation_text is None and submission_mode == "predict",
+            # More candidates than positions would only allocate empty peaks.
+            "top_k": min(parsed_options.top_k, max(record.length for record in records)),
         }
     )
 

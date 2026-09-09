@@ -462,6 +462,29 @@ textarea {
   justify-content: space-between;
 }
 
+.top-k-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.top-k-control input {
+  width: 112px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.top-k-control input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .status-line {
   min-height: 48px;
   border-top: 1px solid var(--line);

@@ -85,6 +85,18 @@ aws s3 sync out s3://YOUR_BUCKET_NAME
 
 Full infrastructure notes are in `AWS_DEPLOYMENT.md`.
 
+Web CSV and HDF5 downloads use the per-peak class-probability fields documented
+below. They also retain `strand` and the winning orientation's unprefixed peak
+summary when both strands are scored. Compute P(PRF) at a position by adding
+its `minus1_PRF_prob` and `plus1_PRF_prob`; exports no longer include the legacy
+`sequence_prob`, `top{k}_prob`, or flank summary fields. The browser/API retains
+its legacy `sequence_prob` key for compatibility (the maximum per-position
+sum, not a separate sequence-level model probability).
+
+This download-format change applies to newly processed jobs. Previously saved
+CSV, HDF5, and ZIP artifacts are served unchanged; submitting a new job produces
+the updated format.
+
 ### Web test data and result guide
 
 The web submission page includes one-click packaged examples for an influenza
