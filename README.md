@@ -44,6 +44,12 @@ repository does not maintain a separate copy of the Python package source.
 The Conda dependencies in `environment-web.yml` are needed to run Prokka;
 installing the Python requirements alone does not install that external tool.
 
+The EC2 Docker image and Linux CI install `torch==2.14.0+cpu` from the
+[official PyTorch CPU index](https://download.pytorch.org/whl/cpu).
+`requirements-cpu.txt` also constrains the subsequent pip installation, keeping
+the CUDA dependency stack out of this CPU deployment. Image builds check the
+installed backend and a small tensor operation without loading model or job data.
+
 ## Quick start
 
 ```bash

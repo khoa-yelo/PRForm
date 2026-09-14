@@ -6,7 +6,13 @@ COPY --chown=$MAMBA_USER:$MAMBA_USER environment-web.yml requirements-web.txt /a
 RUN micromamba install -y -n base --strict-channel-priority -f /app/environment-web.yml && micromamba clean --all --yes
 # Verify the installed application starts before publishing the image.
 RUN micromamba run -n base prokka --version
-RUN micromamba run -n base pip install --no-cache-dir -r /app/requirements-web.txt
+# The EC2 worker uses a CPU. Constrain the later PRForm install so pip cannot
+# replace the CPU wheel with the much larger CUDA dependency stack.
+COPY --chown=$MAMBA_USER:$MAMBA_USER requirements-cpu.txt /app/
+RUN micromamba run -n base pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu -r /app/requirements-cpu.txt \
+    && micromamba run -n base pip install --no-cache-dir -r /app/requirements-web.txt -c /app/requirements-cpu.txt \
+    && micromamba run -n base pip check \
+    && micromamba run -n base python -c "import torch; assert torch.version.cuda is None, 'CPU-only PyTorch required'; assert torch.ones(2, 2).sum().item() == 4; print('CPU-only PyTorch verified:', torch.__version__)"
 
 # GNU Parallel's pipe mode invokes ps; the minimal base image omits it.
 USER root

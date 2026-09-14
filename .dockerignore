@@ -5,6 +5,7 @@
 !.dockerignore
 !environment-web.yml
 !requirements-web.txt
+!requirements-cpu.txt
 !prform_web/
 !prform_web/*.py
 !annotations/

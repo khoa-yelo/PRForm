@@ -1,0 +1,2 @@
+# Install from the official PyTorch CPU index, then reuse as a pip constraint.
+torch==2.14.0+cpu
