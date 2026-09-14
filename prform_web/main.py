@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 
 from .database import get_db, init_database
+from .examples import load_web_example as _load_web_example
 from .fasta import FastaRecord, parse_fasta_text, read_upload_bytes, validate_records, write_fasta
 from .gff import extract_embedded_fasta_text, extract_gff_sequence_ids, validate_gff_text
 from .models import Job, JobState
@@ -26,23 +27,6 @@ from .utils import expires_at, get_live_job_or_410, job_url, make_public_id
 
 SAFE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
 LOGGER = logging.getLogger("uvicorn.error")
-WEB_EXAMPLES = {
-    "influenza-plus1": {
-        "label": "Influenza PA (+1 PRF)",
-        "expected": "Expected +1 PRF near nt 582",
-        "path": "plus1_PRF/influenza_pax.fasta",
-    },
-    "khosta-minus1": {
-        "label": "Khosta-2 (-1 PRF)",
-        "expected": "Expected -1 PRF near nt 13,248",
-        "path": "minus1_PRF/coronavirus_khosta2.fasta",
-    },
-    "nanovirus-no-prf": {
-        "label": "Nanovirus (no PRF)",
-        "expected": "Expected no PRF call",
-        "path": "no_PRF/nanovirus.fasta",
-    },
-}
 
 
 @asynccontextmanager
@@ -163,25 +147,11 @@ def _iter_bundled_fastas(directory):
             yield path
 
 
-def _load_web_example(example_id: str) -> tuple[dict[str, str], str] | None:
-    """Return one intentionally public, bundled FASTA example for the web UI."""
-    example = WEB_EXAMPLES.get(example_id)
-    if example is None:
-        return None
-
-    try:
-        path = files("prform._data").joinpath("examples", *example["path"].split("/"))
-        fasta_text = path.read_text(encoding="utf-8")
-    except (ModuleNotFoundError, OSError, TypeError, UnicodeError):
-        return None
-    return example, fasta_text
-
-
 @app.get("/api/examples/{example_id}")
 def get_web_example(example_id: str) -> dict[str, str]:
     bundled_example = _load_web_example(example_id)
     if bundled_example is None:
-        raise HTTPException(status_code=404, detail="Bundled example not found.")
+        raise HTTPException(status_code=404, detail="Example file not found or unreadable.")
     example, fasta_text = bundled_example
     return {
         "id": example_id,
@@ -450,6 +420,7 @@ def download_artifact(job_id: str, artifact_name: str, db: Session = Depends(get
         "predictions.h5": "application/x-hdf5",
         "bundle.zip": "application/zip",
         "annotation.gff": "text/plain",
+        "annotation.log": "text/plain",
         "prokka.gff": "text/plain",
         "six_frame.fasta": "text/plain",
         "sixframe.json": "application/json",

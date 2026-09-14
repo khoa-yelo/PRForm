@@ -1,15 +1,11 @@
-.git
-.venv
-.venv-web/
-.env
-.env.aws
-__pycache__/
-*.py[cod]
-.pytest_cache/
-pytest-cache-files-*/
-var/
-frontend/
-
-# Local downloaded copy of a bundled example annotation; not needed in the image.
-/GCA_031253115.1_ASM3125311v1_genomic.gff/
-/GCA_031253115.1_ASM3125311v1_genomic.gff.gz
+# Send only runtime source and dependency manifests to the backend build.
+# Tests, documentation, local environments, credentials and data stay outside.
+**
+!Dockerfile
+!.dockerignore
+!environment-web.yml
+!requirements-web.txt
+!prform_web/
+!prform_web/*.py
+!annotations/
+!annotations/*.py

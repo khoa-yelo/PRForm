@@ -28,7 +28,7 @@ export default function HelpPage() {
           <li>Use the ranked candidates, Genome Track, and downloads to inspect the result.</li>
         </ol>
         <p className="help-note">
-          The test buttons load Influenza PA (+1 PRF near nt 582), Khosta-2 (-1 PRF near nt 13,248), and a Nanovirus no-PRF control.
+          The test buttons load the full Influenza A genome (all segments), the full SARS-CoV-2 genome, and a Nanovirus no-PRF control.
         </p>
       </section>
 
@@ -42,7 +42,7 @@ export default function HelpPage() {
             </div>
             <div>
               <dt>Genome FASTA</dt>
-              <dd>One or more nucleotide records in FASTA format.</dd>
+              <dd>One or more nucleotide records in FASTA format. Each record has its own result card. The original sequence remains available independently of Prokka.</dd>
             </div>
             <div>
               <dt>Trusted annotation GFF</dt>
@@ -50,7 +50,7 @@ export default function HelpPage() {
             </div>
             <div>
               <dt>Run Prokka annotation</dt>
-              <dd>Creates a de-novo annotation when possible. A run may validly return no feature rows for some viral genomes; that does not stop PRForm prediction.</dd>
+              <dd>Requests annotation. If annotation fails or produces no usable features, completed predictions remain available and the results page shows an annotation warning with a diagnostic log.</dd>
             </div>
             <div>
               <dt>Score both strands</dt>
@@ -64,23 +64,27 @@ export default function HelpPage() {
         </article>
 
         <article className="help-card">
-          <h2>Prediction calls</h2>
+          <h2>Candidate calls and scores</h2>
           <dl>
             <div>
               <dt>-1 or +1</dt>
-              <dd>The candidate is classified as a predicted programmed frameshift in that direction.</dd>
+              <dd>For a model-supplied call, this is the model’s predicted frameshift class. For an annotation-supplied call, the direction comes from the annotation and may differ from the model’s highest-probability class.</dd>
             </div>
             <div>
               <dt>0 / no PRF</dt>
-              <dd>The candidate was classified as no frameshift. This is a completed result, not a failed job.</dd>
+              <dd>The candidate was classified as no frameshift. A summary saying there are no PRF calls among returned candidates applies to those candidates only, not every position in the sequence.</dd>
             </div>
             <div>
-              <dt>Ranked candidates</dt>
-              <dd>Top positions are ranked by their PRF-like score. Select one to move the marker and product context.</dd>
+              <dt>Candidate order and coordinates</dt>
+              <dd>Model candidates are ranked by P(-1) + P(+1), while the model class is the largest of P(0), P(-1), and P(+1). Annotation-supplied candidates use the annotation’s coordinate order. When the source is unspecified, the interface preserves the returned order without claiming a model ranking. Positions start at 1 on the submitted sequence, including reverse-strand calls.</dd>
             </div>
             <div>
-              <dt>Sequence probability</dt>
-              <dd>Summarizes the strongest site-level PRF signal for the record; inspect the per-nucleotide track for the underlying class values.</dd>
+              <dt>Maximum per-position P(PRF)</dt>
+              <dd>For current results, the largest P(-1) + P(+1) at a single position in the model tracks. This is not a separately calibrated probability that the whole sequence contains a frameshift. Older results show “Legacy sequence probability” when that meaning is known; otherwise they show “Stored score (meaning unspecified)”.</dd>
+            </div>
+            <div>
+              <dt>Class probabilities</dt>
+              <dd>P(0), P(-1), and P(+1) describe the model tracks at the selected position. P(PRF) is the sum of the two available frameshift class probabilities. Unavailable values are shown as n/a, distinct from a returned probability of zero. Missing plot values appear as gaps. Annotation confidence scores are not substituted for these probabilities. The View note distinguishes annotation strand from model-track strand when they differ.</dd>
             </div>
           </dl>
         </article>
@@ -90,22 +94,25 @@ export default function HelpPage() {
         <h2>Genome Track</h2>
         <ul>
           <li><strong>Annotation rows</strong> show stranded coding features from the supplied or generated GFF on separate + and − rows. Unstranded and noncoding features are omitted from this compact genome view.</li>
-          <li><strong>Frameshift products</strong> use green for the annotated/original frame and the shared sequence before the slip site, blue after a -1 shift, and orange after a +1 shift.</li>
-          <li><strong>PRF probability per nucleotide</strong> shows separate P(-1 PRF) and P(+1 PRF) bar tracks. Taller bars indicate a higher class probability at that nucleotide.</li>
-          <li><strong>6-frame ORFs and stops</strong> is independent of the annotation GFF, so it remains useful when annotation is empty.</li>
+          <li><strong>Frameshift products</strong> use green for the annotated/original frame and the shared sequence before the slip site, blue after a -1 shift, and orange after a +1 shift. These are translation previews at the selected position and shift. Moving the marker or changing the shift does not change the returned candidate call or probabilities.</li>
+          <li><strong>PRF probability per nucleotide</strong> shows separate P(-1 PRF) and P(+1 PRF) bar tracks. At close zoom, bars show individual positions. When zoomed out, each bar shows the highest class probability in a group of positions; the two tracks can reach their maxima at different positions.</li>
+          <li><strong>6-frame ORFs and stops</strong> appears when six-frame output was requested and is available for the selected record. Its loading and availability states are separate from annotation and original-sequence access.</li>
+          <li><strong>Sequence and product availability</strong> are separate. A product panel without usable coding context does not mean the original nucleotide sequence is missing.</li>
           <li>Use <strong>Zoom in</strong> or the mouse wheel. At close zoom, aligned DNA triplets and translated amino acids appear directly in the upper Frameshift products rows.</li>
         </ul>
       </section>
 
       <section className="help-card">
         <h2>Downloads</h2>
+        <p>New jobs use the formats below. Previously saved downloads retain their original format.</p>
         <ul>
-          <li><strong>CSV</strong> contains top-ranked positions, types, and separate <code>minus1_PRF_prob</code> and <code>plus1_PRF_prob</code> values. Add the two probabilities at a position to obtain P(PRF); there is no separate sequence-probability column.</li>
-          <li><strong>H5</strong> contains full per-nucleotide arrays named <code>no_PRF_prob</code>, <code>minus1_PRF_prob</code>, and <code>plus1_PRF_prob</code>.</li>
+          <li><strong>Candidates (CSV)</strong> contains model-ranked or annotation-supplied positions, types, and separate <code>minus1_PRF_prob</code> and <code>plus1_PRF_prob</code> model values. Add the two available probabilities at a position to obtain P(PRF); there is no separate sequence-probability column.</li>
+          <li><strong>Probability tracks (HDF5)</strong> contains full per-nucleotide arrays named <code>no_PRF_prob</code>, <code>minus1_PRF_prob</code>, and <code>plus1_PRF_prob</code>.</li>
           <li><strong>Annotation GFF</strong>, when present, is the annotation used in the Genome Track.</li>
-          <li><strong>Six frame</strong> contains the generated translations and stop-codon context.</li>
+          <li><strong>Annotation log</strong> records diagnostics when Prokka was requested and is also included in the job ZIP.</li>
+          <li><strong>Six-frame translations (FASTA)</strong> contains the generated translations. ORF and stop-codon context is shown separately in the Genome Track.</li>
+          <li><strong>Job files (ZIP)</strong> bundles the files generated for that job.</li>
         </ul>
-        <p>Previously saved downloads retain their original format. Submit a new job to generate updated CSV, H5, and ZIP files.</p>
       </section>
 
       <p className="help-footer">

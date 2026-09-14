@@ -31,8 +31,14 @@ class JobStatusResponse(BaseModel):
     expires_at: datetime
 
 
+class JobWarning(BaseModel):
+    code: str
+    message: str
+
+
 class JobResultsResponse(BaseModel):
     job_id: str
     options: dict[str, Any]
     records: list[dict[str, Any]]
     downloads: dict[str, str]
+    warnings: list[JobWarning] = Field(default_factory=list)

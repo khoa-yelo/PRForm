@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="frontend/public/PRForm_Logo.png" alt="PRForm logo" width="360">
+  <img src="PRForm_Logo.png" alt="PRForm logo" width="360">
 </p>
 
 # PRForm
@@ -16,96 +16,33 @@ bundled with the package and ready to run.
 
 ## Install
 
-From PyPI:
+From PyPI (the version used by this web application):
 
 ```bash
-pip install prform
+pip install prform==0.2.1
 ```
 
-From bioconda (**work in progress** — the recipe is submitted but not yet on
-the channel; use pip for now):
+From bioconda:
 
 ```bash
-conda install -c conda-forge -c bioconda prform
+conda install -c bioconda prform
 ```
 
-From source:
-
-```bash
-git clone https://github.com/khoa-yelo/PRForm.git
-cd PRForm/prform_pkg
-pip install -e .[dev]
-```
-
-## Web application (`aws` branch)
-
-The `aws` branch also contains the deployable PRForm web application:
-
-- `prform_web/`: FastAPI API, Celery tasks, database models, and artifacts.
-- `frontend/`: statically exported Next.js frontend for S3 and CloudFront.
-- `annotations/`: Prokka, PRF product, and six-frame ORF helpers.
-- `Dockerfile` and `docker-compose.aws.yml`: EC2 backend deployment.
-
-The production web image installs the published, pinned `prform==0.2.1`
-package from `requirements-web.txt`. The checked-in `prform_pkg/` directory is
-the package source, but it is not installed as the production web predictor.
-
-Start the backend stack:
-
-```bash
-cp .env.aws.example .env.aws
-docker compose --env-file .env.aws -f docker-compose.aws.yml up -d --build
-```
-
-The stack runs FastAPI on port `8000`, a Celery worker and beat scheduler,
-PostgreSQL, and Redis. Its health endpoint is `http://localhost:8000/healthz`.
-
-For local frontend development, start the backend and then run:
+For local development of this web application (Python 3.12):
 
 ```powershell
-Set-Location frontend
-$env:NEXT_PUBLIC_API_BASE_URL = "http://localhost:8000"
-npm ci
-npm run dev
+git clone https://github.com/khoa-yelo/PRForm.git
+cd PRForm
+python -m venv .venv-web
+.\.venv-web\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv-web\Scripts\python.exe -m pytest tests -q
 ```
 
-Open `http://localhost:3000`. The **Score both strands** option is off by
-default. When enabled, PRForm scores the forward sequence and reverse
-complement, keeps the winning orientation in the main result tracks, and
-includes `fwd` and `rev` views in CSV/HDF5 artifacts. Reverse positions stay
-in the input genome's coordinate system.
-
-Build the production static frontend with its public API URL:
-
-```bash
-cd frontend
-NEXT_PUBLIC_API_BASE_URL=https://prform.bio npm run build:static
-aws s3 sync out s3://YOUR_BUCKET_NAME
-```
-
-Full infrastructure notes are in `AWS_DEPLOYMENT.md`.
-
-Web CSV and HDF5 downloads use the per-peak class-probability fields documented
-below. They also retain `strand` and the winning orientation's unprefixed peak
-summary when both strands are scored. Compute P(PRF) at a position by adding
-its `minus1_PRF_prob` and `plus1_PRF_prob`; exports no longer include the legacy
-`sequence_prob`, `top{k}_prob`, or flank summary fields. The browser/API retains
-its legacy `sequence_prob` key for compatibility (the maximum per-position
-sum, not a separate sequence-level model probability).
-
-This download-format change applies to newly processed jobs. Previously saved
-CSV, HDF5, and ZIP artifacts are served unchanged; submitting a new job produces
-the updated format.
-
-### Web test data and result guide
-
-The web submission page includes one-click packaged examples for an influenza
-`+1` PRF, Khosta-2 `-1` PRF, and a nanovirus no-PRF control. Each button
-loads the same fixture bundled in the pinned PyPI package and displays its
-expected outcome before submission. The public `/help/` page explains the
-input options, the `0` / `-1` / `+1` per-nucleotide probability tracks,
-no-PRF results, annotation behavior, the zoomed DNA/protein codon view, and
-the downloadable artifacts.
+On Linux/macOS, use `.venv-web/bin/python` instead. Local development and CI
+install the published PRForm version pinned in `requirements-web.txt`; this
+repository does not maintain a separate copy of the Python package source.
+The Conda dependencies in `environment-web.yml` are needed to run Prokka;
+installing the Python requirements alone does not install that external tool.
 
 ## Quick start
 
@@ -116,107 +53,220 @@ prform download-examples ./prform_examples
 # 2. run a prediction (positive: should peak near the labeled site)
 prform predict prform_examples/plus1_PRF/influenza_pax.fasta \
     --outdir prform_test/plus1
-
-# 3. unknown coding strand? score both orientations
-prform predict contigs.fasta --outdir prform_test/contigs --both-strands
 ```
 
-## Output
+## Output (PRForm 0.2.1)
 
-Each `predict` run writes two files into `--outdir`:
+This repository pins `prform==0.2.1` in `requirements-web.txt`. The format
+below describes that published release. The Python package, CLI files, and
+web response are separate interfaces; the web adapter retains a few legacy
+field names for compatibility.
 
-```
+Each CLI `predict` run writes these files into `--outdir`:
+
+```text
 results/
-    predictions.csv     one row per FASTA record (summary)
-    predictions.h5      full per-nucleotide calibrated probability tracks
+    predictions.csv     ranked candidate summaries, one row per FASTA record
+    predictions.h5      summaries and per-nucleotide class probabilities
 ```
 
-### `predictions.csv` — one row per record
+### CSV columns
 
-| column | meaning |
+For the default single-strand CLI output:
+
+| Column | Meaning |
 | --- | --- |
-| `accession_id` | FASTA record id (the first whitespace-separated token of the header) |
-| `length` | sequence length in nt |
-| `top{k}_pos` | 1-indexed nt position of the k-th highest predicted peak (k = 1 … `--top-k`, default 3); `-1` if no peak |
-| `top{k}_minus1_PRF_prob` | calibrated P(-1 PRF) at that position — the same value as the per-nucleotide track |
-| `top{k}_plus1_PRF_prob` | calibrated P(+1 PRF) at that position |
-| `top{k}_type` | predicted frameshift class at that peak: `-1` (-1 PRF), `+1` (+1 PRF), or `0` (no frameshift detected) |
+| `accession_id` | FASTA record identifier |
+| `length` | Record length in nucleotides |
+| `top{k}_pos` | Candidate position, starting at 1; `-1` is an empty slot, not a real candidate |
+| `top{k}_minus1_PRF_prob` | P(-1) at that position |
+| `top{k}_plus1_PRF_prob` | P(+1) at that position |
+| `top{k}_type` | Returned candidate class: `-1`, `0`, or `+1` |
 
-Peaks are ranked by `minus1_PRF_prob + plus1_PRF_prob` — the most
-frameshift-like positions, whichever direction. `top{k}_type` is the argmax
-over all three classes, so it is `0` when `no_PRF` outweighs the two together.
+`k` runs from 1 through the requested top-K count. Model candidates are ranked
+by P(-1) + P(+1). Their class is determined by the largest of P(0), P(-1), and
+P(+1); a ranked position can therefore have class 0. P(PRF) at a position is
+the sum of its two PRF class probabilities.
 
-A practical reading: `top1_type` answers *"is there a PRF, and which kind?"*;
-`top1_pos` answers *"where?"*.
+The 0.2.1 CLI does not write `sequence_prob`, `top{k}_prob`, or flank-score
+columns. In both-strands mode, its peak columns use `fwd_` and `rev_` prefixes
+instead of the unprefixed peak columns.
 
-With `--both-strands` the `top{k}_*` columns are duplicated into `fwd_`- and
-`rev_`-prefixed blocks so both orientations are reported. See [prform_pkg/README.md](prform_pkg/README.md#scoring-both-strands).
+Web downloads also include `strand`. With both strands enabled, the web CSV
+retains the selected strand's unprefixed candidate columns and adds the
+`fwd_` and `rev_` columns. These web additions are defined in
+[`prform_web/prediction.py`](prform_web/prediction.py).
 
+### HDF5 layout
 
-### `predictions.h5` — full per-nucleotide tracks
+The default single-strand CLI file has this structure. `R` is the number of
+input records and `L` is the length of the corresponding record.
 
+```text
+records/
+    accession_id              (R,) string
+    length                    (R,) integer
+    top{k}_pos                (R,) integer
+    top{k}_minus1_PRF_prob     (R,) float32
+    top{k}_plus1_PRF_prob      (R,) float32
+    top{k}_type               (R,) int8
+per_nucleotide/
+    {accession_id}/
+        no_PRF_prob            (L,) float32
+        minus1_PRF_prob        (L,) float32
+        plus1_PRF_prob         (L,) float32
 ```
-records/                              # per-record summary scalars (R = number of records)
-    accession_id     (R,) str
-    length           (R,) int
-    top{k}_pos             (R,) int
-    top{k}_minus1_PRF_prob (R,) float32
-    top{k}_plus1_PRF_prob  (R,) float32
-    top{k}_type            (R,) int8   # -1, 0, or +1
-per_nucleotide/                       # one group per FASTA record
-    {accession_id}/                   # L = length of that record
-        no_PRF_prob      (L,) float32
-        minus1_PRF_prob  (L,) float32
-        plus1_PRF_prob   (L,) float32
-```
 
-The three `*_PRF_prob` arrays are the calibrated 3-class probabilities at
-every nucleotide.
+The three arrays contain the calibrated class probabilities at each position.
+Array index 0 corresponds to position 1. There are no sequence-level or flank
+probability datasets in this format. The CLI can omit `per_nucleotide/` when
+its `--no-per-nucleotide` option is used.
 
-With `--both-strands`, `records/` gains the same `fwd_`/`rev_` prefixes as the
-CSV, and each record's tracks split into `fwd/` and `rev/` subgroups — both
-mirrored into forward-genome coordinates, so index `i` means position `i+1` of
-your input either way.
+In both-strands CLI files, the summary fields have `fwd_` and `rev_` prefixes,
+and each record's tracks appear under `fwd/` and `rev/` subgroups. Both use
+input-sequence coordinates. Web HDF5 downloads additionally retain the
+selected flat tracks and unprefixed summary, and add `records/strand`.
 
-Read a record's tracks in Python:
+### Web response and frontend labels
+
+The browser receives the backend's adapted JSON response, not the raw Python
+result. For newly processed jobs using 0.2.1:
+
+| Web field | Meaning / display |
+| --- | --- |
+| `records[].sequence_prob` | For `sequence_prob_kind=max_per_position_prf`, the maximum P(-1) + P(+1) in the displayed model tracks; displayed as **Maximum per-position P(PRF)** |
+| `records[].sequence_prob_kind` | Declares `max_per_position_prf`, `legacy_sequence_probability`, or `unknown`; an absent/unrecognized marker is ambiguous |
+| `records[].probability_strand` | Orientation of the displayed model tracks, or `null` when not recorded; can differ from an annotation call's `strand` |
+| `records[].top_peaks` | Ranked candidates adapted from the package's `top` list; empty slots are omitted |
+| `top_peaks[].prob` | P(-1) + P(+1) at that candidate position |
+| `top_peaks[].no_PRF_prob` | P(0) at that position |
+| `top_peaks[].minus1_PRF_prob` | P(-1) at that position |
+| `top_peaks[].plus1_PRF_prob` | P(+1) at that position |
+| `top_peaks[].type` | Candidate class; the UI limits its no-PRF summary to the returned ranked candidates |
+| `top_peaks[].source` | Identifies model calls or calls supplied by annotation |
+| `top_peaks[].flank_minus1`, `top_peaks[].flank_plus1` | API compatibility fields set to JSON `null`; the package does not return these scores and the frontend ignores them |
+
+The legacy 0.1.5 contract used `sequence_prob` for a separately calibrated
+sequence-level probability. The current adapter's same-named field is a
+maximum per-position score. **Those two meanings are not interchangeable.**
+The frontend uses the explicit meaning marker for its label. Unmarked saved
+responses, including jobs created by earlier revisions of the 0.2.1 web
+adapter, display **Stored score (meaning unspecified)**. The current package
+version is not proof of a saved response's meaning. A recognized legacy
+marker displays **Legacy sequence probability**. The three class probabilities
+remain separate; unavailable values are shown as `n/a`, not zero. Non-finite
+plot values are omitted as gaps.
+When a candidate's class probability is missing, its summary keeps the class
+label and shows `n/a`; it does not substitute the combined `prob` score.
+
+Annotation-assisted submissions can supply candidate sites and classes from
+a GFF file. The View table identifies those calls as **Annotation**. Their
+order follows the annotation adapter's coordinate order, not model-score
+ranking. Their class need not agree with the largest model class probability.
+For marked current records, JSON scores are serialized from the displayed
+model tracks; internal annotation sentinel scores are not model probabilities.
+The frontend's combined column is computed only from the two available class
+probabilities, including when tracks cannot be loaded. It does not fall back
+to an ambiguous legacy `peak.prob` or annotation sentinel.
+
+Annotation can select a different strand. The existing annotation code uses
+the matching model view when available; if that orientation was not scored,
+the existing tracks remain on their original orientation. `probability_strand`
+and the View note distinguish that case. This audit does not change strand
+selection, ranking, or translation algorithms.
+
+Prokka annotation, the original input sequence, and optional six-frame
+translations are separate outputs. Missing protein context does not mean the
+original sequence is missing. Sequence-loading failures and unavailable
+protein context have separate frontend messages.
+
+Previously saved CSV, HDF5, and ZIP artifacts are served unchanged. A frontend
+update does not rewrite them. The mappings above apply to newly processed
+0.2.1 jobs; older artifacts may retain the legacy layout.
+
+Implementation references:
+
+- [`prform_web/prediction.py`](prform_web/prediction.py): adaptation, exports, and JSON fields.
+- [`frontend/components/results-workspace.tsx`](frontend/components/results-workspace.tsx): labels and displayed values.
+- [`tests/test_download_schema.py`](tests/test_download_schema.py): synthetic checks of export fields and track consistency.
+
+## Python API response
+
+The published 0.2.1 predictor returns a list of record dictionaries:
+
+| Key | Type / structure |
+| --- | --- |
+| `accession_id` | String |
+| `length` | Integer |
+| `strand` | `+` or `-` |
+| `no_PRF_prob` | One-dimensional float32 array of length `L` |
+| `minus1_PRF_prob` | One-dimensional float32 array of length `L` |
+| `plus1_PRF_prob` | One-dimensional float32 array of length `L` |
+| `top` | List of dictionaries with `pos`, `minus1_PRF_prob`, `plus1_PRF_prob`, and `type` |
+| `fwd`, `rev` | Each orientation's three named tracks and `top` list, or `None` when both-strands mode is disabled |
+
+This raw response does not contain public `sequence_prob`, `cal_probs_3`,
+flank-score arrays, or a combined peak `prob` field. The web adapter constructs
+its compatibility fields after receiving the package response.
+
+To inspect the structure of an already returned `records` object without
+printing sequence content or statistical values:
 
 ```python
-import h5py
-with h5py.File("results/predictions.h5") as f:
-    for acc in f["records/accession_id"].asstr()[:]:
-        g = f[f"per_nucleotide/{acc}"]
-        prf_track = g["minus1_PRF_prob"][:] + g["plus1_PRF_prob"][:]   # P(any PRF) per nt
+for record in records:
+    print("Record fields:", sorted(record.keys()))
+    print("Peak fields:", sorted(record["top"][0].keys()) if record["top"] else [])
 ```
 
+## Annotation failures
 
+The container installs `procps` and sets `SHELL=/bin/bash`: GNU Parallel needs
+`ps` to inspect its parent process, and its generated pipe-job launcher needs
+a configured shell in non-login workers. Image builds verify that pipeline
+with ordinary dummy text; checking tool versions alone does not detect this
+missing runtime dependency. The check can
+also be run with `python -m prform_web.runtime_check` inside the activated
+container environment. It does not open sequences or job data.
 
-## Python API
+When Prokka annotation is requested, a failed attempt is not automatically
+retried with `--noanno` or replaced with coordinate-only output. The original
+attempt diagnostics are retained. Completed predictions remain available when
+annotation fails, and the results page shows **Completed with annotation
+warning** with a link to the annotation log.
 
-```python
-from prform import PRFormPredictor
+The status response keeps `status: "done"` so predictions remain downloadable,
+sets `stage: "predictions completed; annotation failed"`, and includes the warning
+in `error_message`. The results response also includes a `warnings` entry with
+`code: "annotation_failed"`. `annotation.log` is available through the downloads
+and in the job ZIP. Successful, disabled, and supplied annotations have no
+failure warning. Existing job files are not rewritten by this change.
 
-predictor = PRFormPredictor()                          # auto-detect device, bundled weights
-records = predictor.predict_fasta("input.fasta", top_k=3)
+## Synthetic output-contract checks
 
-for r in records:
-    print(r["accession_id"], r["strand"])
-    for t in r["top"]:
-        print("  pos=", t["pos"], "type=", t["type"],
-              "P(-1)=", t["minus1_PRF_prob"], "P(+1)=", t["plus1_PRF_prob"])
+Maintained tests stay in the repository for development and CI. The backend
+Docker build includes only the dependency manifests and Python runtime source
+under `prform_web/` and `annotations/`; tests, documentation, local reports,
+environments and data directories are excluded from its build context.
+The frontend is built and deployed separately. Example data remains supplied
+through the installed package or the configured external example directory.
+
+```powershell
+.venv-web/Scripts/python.exe -m pytest tests/test_output_contract.py tests/test_download_schema.py -q -p no:cacheprovider
+node --test frontend/tests/output-format.test.cjs
 ```
 
-Each entry has `accession_id`, `length`, `strand`, the three per-nucleotide
-tracks `no_PRF_prob` / `minus1_PRF_prob` / `plus1_PRF_prob` (each `(L,)`
-float32, named as in `predictions.h5`), and `top` — a list of
-`{pos, minus1_PRF_prob, plus1_PRF_prob, type}`. With `both_strands=True`, `r["fwd"]` and `r["rev"]` hold
-each orientation's own tracks and `top`.
+These checks use constructed records, temporary synthetic exports, and mocked
+responses. They do not run a predictor, load bundled example sequences, or
+verify numerical or biological correctness. The UI tests exercise rendered
+markup and mocked component effects, not a live browser or real job page.
 
 ## Hardware
 
 `prform` uses CUDA automatically when available, otherwise falls back to CPU.
 Runtime scales approximately linearly with total nucleotides scored.
 
-Benchmark (`prform predict`, batch size 36, prform 0.1.5, torch 2.5.1):
+Historical benchmark (`prform predict`, batch size 36, prform 0.1.5, torch 2.5.1).
+These measurements are not a benchmark of the currently pinned 0.2.1 release:
 
 | Input | Total bp | CPU (8-thread Xeon) | GPU (1× H100 80GB) | Speedup |
 | --- | ---: | ---: | ---: | ---: |

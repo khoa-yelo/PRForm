@@ -1,9 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { PointerEvent, ReactNode, WheelEvent as ReactWheelEvent, useEffect, useMemo, useRef, useState } from "react";
+import { PointerEvent, ReactNode, WheelEvent as ReactWheelEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { apiJson, apiUrl, JobStatus, Peak, RecordResult, ResultsPayload } from "../lib/api";
+import { apiJson, apiUrl, JobStatus, JobWarning, Peak, RecordResult, ResultsPayload } from "../lib/api";
+
+const MAX_SITE_SCORE_LABEL = "Maximum per-position P(PRF)";
+const MAX_SITE_SCORE_DESCRIPTION = "Largest P(-1) + P(+1) at a single position in the displayed model tracks. This is not a calibrated whole-sequence probability.";
 
 type TrackBundle = {
   length: number;
@@ -210,12 +213,10 @@ const FRAME_ORF_CLASS: Record<string, string> = {
   "-3": "orf-frame-m3",
 };
 const SVG_WIDTH = 1000;
-const SVG_HEIGHT = 834;
 const REGION_LEFT = 12;
 const REGION_RIGHT_PADDING = 16;
 const TRACK_LEFT = 112;
 const TRACK_RIGHT = 984;
-const TRACK_WIDTH = TRACK_RIGHT - TRACK_LEFT;
 const FEATURE_REGION_Y = 18;
 const FEATURE_REGION_HEIGHT = 172;
 const FEATURE_HIT_TOP = 35;
@@ -227,20 +228,28 @@ const FEATURE_MINUS_AXIS_Y = 164;
 const FEATURE_PLUS_GLYPH_Y = 62;
 const FEATURE_MINUS_GLYPH_Y = 162;
 const FEATURE_LANE_GAP_Y = 18;
+// Typography sets the row geometry; all layers and hit areas use these metrics.
+const CODON_FONT_MIN_PX = 12;
+const CODON_FONT_MAX_PX = 16;
+const CODON_TEXT_PADDING_PX = 4;
+const CODON_CHARACTER_WIDTH_EM = 0.65;
+const CODON_LINE_HEIGHT = CODON_FONT_MAX_PX * 1.25;
+const CODON_LABEL_MIN_WIDTH = 3 * CODON_FONT_MIN_PX * CODON_CHARACTER_WIDTH_EM + 2 * CODON_TEXT_PADDING_PX;
 const PRODUCTS_REGION_Y = 202;
-const PRODUCTS_REGION_HEIGHT = 122;
 const PRODUCTS_BADGE_Y = PRODUCTS_REGION_Y + 8;
 const PRODUCTS_BADGE_TEXT_Y = PRODUCTS_BADGE_Y + 17;
 const PRODUCT_SLIP_TOP = PRODUCTS_REGION_Y + 6;
-const PRODUCT_SLIP_BOTTOM = PRODUCTS_REGION_Y + 123;
-const PRODUCT_ROW_HEIGHT = 18;
-const PRODUCT_ROW_NO_AXIS_Y = PRODUCTS_REGION_Y + 45;
-const PRODUCT_ROW_MINUS_AXIS_Y = PRODUCT_ROW_NO_AXIS_Y + 27;
-const PRODUCT_ROW_PLUS_AXIS_Y = PRODUCT_ROW_MINUS_AXIS_Y + 27;
+const PRODUCT_ROW_HEIGHT = 2 * CODON_LINE_HEIGHT + 2 * CODON_TEXT_PADDING_PX;
+const PRODUCT_ROW_GAP = PRODUCT_ROW_HEIGHT + 8;
+const PRODUCT_ROW_NO_AXIS_Y = PRODUCTS_BADGE_Y + 26 + 8 + PRODUCT_ROW_HEIGHT / 2;
+const PRODUCT_ROW_MINUS_AXIS_Y = PRODUCT_ROW_NO_AXIS_Y + PRODUCT_ROW_GAP;
+const PRODUCT_ROW_PLUS_AXIS_Y = PRODUCT_ROW_MINUS_AXIS_Y + PRODUCT_ROW_GAP;
+const PRODUCTS_REGION_HEIGHT = PRODUCT_ROW_PLUS_AXIS_Y + PRODUCT_ROW_HEIGHT / 2 + 12 - PRODUCTS_REGION_Y;
+const PRODUCT_SLIP_BOTTOM = PRODUCTS_REGION_Y + PRODUCTS_REGION_HEIGHT;
 const PRODUCT_ROW_NO_Y = PRODUCT_ROW_NO_AXIS_Y - PRODUCT_ROW_HEIGHT / 2;
 const PRODUCT_ROW_MINUS_Y = PRODUCT_ROW_MINUS_AXIS_Y - PRODUCT_ROW_HEIGHT / 2;
 const PRODUCT_ROW_PLUS_Y = PRODUCT_ROW_PLUS_AXIS_Y - PRODUCT_ROW_HEIGHT / 2;
-const PROBABILITY_REGION_Y = 338;
+const PROBABILITY_REGION_Y = PRODUCTS_REGION_Y + PRODUCTS_REGION_HEIGHT + 14;
 const PROBABILITY_REGION_HEIGHT = 146;
 const PROBABILITY_BADGE_Y = PROBABILITY_REGION_Y + 8;
 const PROBABILITY_BADGE_TEXT_Y = PROBABILITY_BADGE_Y + 17;
@@ -250,15 +259,16 @@ const PROBABILITY_LANE_GAP = 9;
 const PROBABILITY_MINUS_BASELINE = PROBABILITY_PLOT_TOP + PROBABILITY_LANE_HEIGHT;
 const PROBABILITY_PLUS_TOP = PROBABILITY_MINUS_BASELINE + PROBABILITY_LANE_GAP;
 const PROBABILITY_PLUS_BASELINE = PROBABILITY_PLUS_TOP + PROBABILITY_LANE_HEIGHT;
-const FRAMES_REGION_Y = 498;
+const FRAMES_REGION_Y = PROBABILITY_REGION_Y + PROBABILITY_REGION_HEIGHT + 14;
 const FRAMES_REGION_HEIGHT = 250;
 const FRAME_BADGE_Y = FRAMES_REGION_Y + 8;
 const FRAME_BADGE_TEXT_Y = FRAME_BADGE_Y + 17;
 const FRAME_LEGEND_Y = FRAMES_REGION_Y + 11;
 const FRAME_FIRST_ROW_Y = FRAMES_REGION_Y + 48;
 const FRAME_ROW_GAP = 36;
-const MINIMAP_REGION_Y = 772;
+const MINIMAP_REGION_Y = FRAMES_REGION_Y + FRAMES_REGION_HEIGHT + 24;
 const MINIMAP_REGION_HEIGHT = 42;
+const SVG_HEIGHT = MINIMAP_REGION_Y + MINIMAP_REGION_HEIGHT + 20;
 const MINIMAP_AXIS_Y = MINIMAP_REGION_Y + 21;
 const MINIMAP_HANDLE_Y = MINIMAP_REGION_Y + 11;
 const MINIMAP_HANDLE_HEIGHT = 20;
@@ -273,7 +283,6 @@ const FEATURE_LABEL_CHAR_WIDTH = 5.8;
 const FEATURE_LABEL_PADDING = 10;
 const POSITION_STEP_NT = 3;
 const AUTO_PRODUCT_CONTEXT_KEY = "auto";
-const CODON_ZOOM_MAX_NT = 180;
 const MIN_ZOOM_WINDOW_NT = 60;
 const MIN_SIX_FRAME_ORF_NT = 75;
 
@@ -290,7 +299,8 @@ const CODON_TABLE: Record<string, string> = {
 
 export function ResultsWorkspace({ jobId }: { jobId: string }) {
   const [status, setStatus] = useState<JobStatus | null>(null);
-  const [results, setResults] = useState<ResultsPayload | null>(null);
+  const [loadedResults, setResults] = useState<ResultsPayload | null>(null);
+  const results = loadedResults?.job_id === jobId ? loadedResults : null;
   const [selectedRecordIndex, setSelectedRecordIndex] = useState(0);
   const [selectedPeakIndex, setSelectedPeakIndex] = useState(0);
   const [selectedPosition, setSelectedPosition] = useState(1);
@@ -305,13 +315,21 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
     let cancelled = false;
     let pollCount = 0;
     let timeout: number | undefined;
+    setStatus(null);
+    setResults(null);
+    setError(null);
+    setSelectedRecordIndex(0);
+    setSelectedPeakIndex(0);
+    setViewRecordIndex(null);
+    setSelectedFeature(null);
+    setSelectedBlock(null);
 
     const poll = async () => {
       try {
         const next = await apiJson<JobStatus>(`/api/jobs/${jobId}`);
         if (cancelled) return;
         setStatus(next);
-        setError(next.error_message);
+        setError(next.status === "done" ? null : next.error_message);
         if (next.status === "done") {
           const payload = await apiJson<ResultsPayload>(`/api/jobs/${jobId}/results`);
           if (!cancelled) setResults(payload);
@@ -332,8 +350,17 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
   }, [jobId]);
 
   const activeRecord = results?.records[selectedRecordIndex] ?? null;
-  const activePeak = activeRecord?.top_peaks[selectedPeakIndex] ?? activeRecord?.top_peaks[0] ?? null;
+  const activePeaks = activeRecord ? validPeaksForRecord(activeRecord) : [];
+  const activePeak = activePeaks[selectedPeakIndex] ?? activePeaks[0] ?? null;
   const viewRecord = viewRecordIndex === null ? null : results?.records[viewRecordIndex] ?? null;
+  const warnings = results?.warnings?.length ? results.warnings : (
+    status?.status === "done" && status.error_message
+      ? [{ code: "annotation_failed", message: status.error_message }]
+      : []
+  );
+  const statusLabel = !status ? "Loading job" : status.status === "done"
+    ? (warnings.length ? "Completed with annotation warning" : "Completed")
+    : `${status.stage} (${status.status})`;
 
   useEffect(() => {
     if (!activePeak) return;
@@ -342,7 +369,7 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
     setSelectedProductContextKey(AUTO_PRODUCT_CONTEXT_KEY);
     setSelectedFeature(null);
     setSelectedBlock(null);
-  }, [activePeak?.pos, activePeak?.type]);
+  }, [jobId, activeRecord?.accession_id, activePeak?.pos, activePeak?.type]);
 
   const updateSelectedPosition = (position: number) => {
     setSelectedPosition(position);
@@ -354,14 +381,15 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
         <Link href="/" className="secondary-button">New Job</Link>
         <div>
           <h1>PRForm Results</h1>
-          <p>{status ? `${status.stage} (${status.status})` : "Loading job"}</p>
+          <p>{statusLabel}</p>
         </div>
         <div className="progress-shell">
           <div style={{ width: `${status?.progress ?? 0}%` }} />
         </div>
       </header>
 
-      {error ? <div className="alert">{error}</div> : null}
+      {error ? <div className="alert" role="alert">{error}</div> : null}
+      <JobWarnings warnings={warnings} logUrl={results?.downloads.annotation_log} />
 
       {results ? (
         <div className="results-layout">
@@ -377,10 +405,13 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
             }}
             onView={setViewRecordIndex}
           />
-          {activeRecord && activePeak ? (
+          {activeRecord ? (
             <section className="analysis-pane">
+              {activePeak ? <>
               <TrackPanel
+                key={`track:${jobId}:${activeRecord.accession_id}`}
                 record={activeRecord}
+                runSixFrame={results.options.run_six_frame}
                 showWinningStrand={Boolean(results.options.both_strands)}
                 peak={activePeak}
                 position={selectedPosition}
@@ -394,6 +425,7 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
                 onSelectedBlockChange={setSelectedBlock}
               />
               <FrameshiftPanel
+                key={`frameshift:${jobId}:${activeRecord.accession_id}`}
                 record={activeRecord}
                 peak={activePeak}
                 position={selectedPosition}
@@ -406,6 +438,12 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
                 onSelectedFeatureChange={setSelectedFeature}
                 onSelectedBlockChange={setSelectedBlock}
               />
+              </> : (
+                <section className="panel-block">
+                  <h2>No ranked candidates were returned.</h2>
+                  <a href={apiUrl(activeRecord.sequence_url)}>Original sequence (JSON)</a>
+                </section>
+              )}
               <DownloadPanel downloads={results.downloads} />
             </section>
           ) : null}
@@ -427,6 +465,16 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
   );
 }
 
+function JobWarnings({ warnings, logUrl }: { warnings: JobWarning[]; logUrl?: string }) {
+  if (!warnings.length) return null;
+  return (
+    <div className="alert" role="alert">
+      {warnings.map((warning, index) => <p key={`${warning.code}:${index}`}>{warning.message}</p>)}
+      {logUrl ? <a href={apiUrl(logUrl)}>Download annotation log</a> : null}
+    </div>
+  );
+}
+
 function SummaryPanel({
   records,
   showWinningStrand,
@@ -442,12 +490,17 @@ function SummaryPanel({
 }) {
   return (
     <aside className="summary-pane">
-      <h2>Records</h2>
+      <h2>Sequences in this upload ({records.length})</h2>
+      <p className="score-explanation">
+        Each record has its own candidates and scores. P(0), P(−1), and P(+1) are model probabilities at a position; n/a means unavailable.
+      </p>
       <div className="record-list">
         {records.map((record, index) => {
-          const validPeaks = record.top_peaks.filter(isValidPeak);
+          const validPeaks = validPeaksForRecord(record);
           const top = validPeaks[0];
-          const noPrfCall = validPeaks.length > 0 && !validPeaks.some(isPrfCall);
+          const noPrfCall = allCandidatesAreNoPrf(validPeaks);
+          const score = sequenceScorePresentation(record);
+          const candidateOrder = candidateOrderPresentation(validPeaks);
           return (
             <article key={record.accession_id} className={index === selectedIndex ? "record-card selected-record-card" : "record-card"}>
               <div className="record-card-main">
@@ -463,18 +516,18 @@ function SummaryPanel({
 
               <div className="record-metrics">
                 <div className="record-metric probability-metric">
-                  <span className="record-label">Highest P(any PRF)</span>
-                  <span className="probability-value">{formatPercent(record.sequence_prob)}</span>
-                  <span className="probability-raw">{formatProb(record.sequence_prob)}</span>
+                  <span className="record-label" title={score.description}>{score.label}</span>
+                  <span className="probability-value">{score.isProbability ? formatPercent(record.sequence_prob) : formatProb(record.sequence_prob)}</span>
+                  <span className="probability-raw">{score.isProbability ? formatProb(record.sequence_prob) : "Meaning unspecified"}</span>
                 </div>
                 <div className="record-metric">
                   <span className="record-label">
-                    {noPrfCall ? "Prediction Result" : top?.type === 0 ? "Top Ranked Candidate" : "Top Predicted Site"}
+                    {noPrfCall ? "Returned candidate calls" : candidateOrder.firstLabel}
                   </span>
                   {noPrfCall ? (
                     <>
-                      <strong>No PRF predicted</strong>
-                      <span>{validPeaks.length} ranked {validPeaks.length === 1 ? "position" : "positions"} classified type 0</span>
+                      <strong>No PRF calls among returned candidates</strong>
+                      <span>{validPeaks.length} returned {validPeaks.length === 1 ? "position" : "positions"} classified type 0</span>
                     </>
                   ) : top ? (
                     <>
@@ -484,7 +537,7 @@ function SummaryPanel({
                   ) : (
                     <strong>None</strong>
                   )}
-                  {showWinningStrand ? <span>winning strand {record.strand ?? "+"}</span> : null}
+                  {showWinningStrand ? <span>selected strand {record.strand ?? "unspecified"}</span> : null}
                 </div>
               </div>
 
@@ -503,6 +556,7 @@ function SummaryPanel({
 function TrackPanel({
   record,
   showWinningStrand,
+  runSixFrame,
   peak,
   position,
   shift,
@@ -516,6 +570,7 @@ function TrackPanel({
 }: {
   record: RecordResult;
   showWinningStrand: boolean;
+  runSixFrame?: boolean;
   peak: Peak;
   position: number;
   shift: -1 | 1;
@@ -528,7 +583,12 @@ function TrackPanel({
   onSelectedBlockChange: (selection: TrackBlockSelection | null) => void;
 }) {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const svgResizeObserverRef = useRef<ResizeObserver | null>(null);
   const markerDragRef = useRef(false);
+  const markerPressRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const trackClickRef = useRef<{ x: number; y: number; moved: boolean; placeMarker: boolean } | null>(null);
+  const markerPickedUpRef = useRef(false);
+  const [markerPickedUp, setMarkerPickedUp] = useState(false);
   const markerDragPointRef = useRef<{ x: number; y: number } | null>(null);
   const markerAutoPanRef = useRef<number | null>(null);
   const markerPositionRef = useRef(position);
@@ -554,7 +614,7 @@ function TrackPanel({
   useEffect(() => {
     let cancelled = false;
     setFeatures([]);
-    setFeatureMessage(null);
+    setFeatureMessage("Loading genome annotations…");
     fetch(apiUrl(record.annotations.annotation_url))
       .then(async (response) => {
         if (!response.ok) throw new Error("Genome annotations are unavailable for this job.");
@@ -562,11 +622,11 @@ function TrackPanel({
       })
       .then((text) => {
         if (cancelled) return;
-        const parsed = parseGffFeatures(text);
-        const recordFeatures = featuresForRecord(parsed, record.accession_id);
-        setFeatures(parsed);
+        const recordFeatures = parseGffFeatures(text).filter((feature) => feature.seqid === record.accession_id);
+        setFeatures(recordFeatures);
+        setFeatureMessage(null);
         if (recordFeatures.length === 0) {
-          setFeatureMessage("No annotated features were found in the annotation file.");
+          setFeatureMessage("No annotated features were returned for this record.");
         } else if (!recordFeatures.some((feature) => featureRow(feature) !== null)) {
           setFeatureMessage("No stranded coding features are available for the + / - annotation rows.");
         }
@@ -577,15 +637,21 @@ function TrackPanel({
     return () => {
       cancelled = true;
     };
-  }, [record.annotations.annotation_url]);
+  }, [record.annotations.annotation_url, record.accession_id]);
 
   useEffect(() => {
     let cancelled = false;
     setSixFrame(null);
-    setAnnotationMessage(null);
+    if (runSixFrame === false) {
+      setAnnotationMessage("Six-frame output was not requested.");
+      return;
+    }
+    setAnnotationMessage("Loading six-frame output…");
     apiJson<SixFramePayload>(record.annotations.six_frame_url)
       .then((payload) => {
-        if (!cancelled) setSixFrame(payload);
+        if (cancelled) return;
+        setSixFrame(payload);
+        setAnnotationMessage(getSixFrameRecord(payload, record.accession_id) ? null : "Six-frame output has no entry for this record.");
       })
       .catch(() => {
         if (!cancelled) setAnnotationMessage("Six-frame translation is unavailable for this job.");
@@ -593,7 +659,7 @@ function TrackPanel({
     return () => {
       cancelled = true;
     };
-  }, [record.annotations.six_frame_url]);
+  }, [record.annotations.six_frame_url, record.accession_id, runSixFrame]);
 
   useEffect(() => {
     let cancelled = false;
@@ -634,19 +700,27 @@ function TrackPanel({
     };
   }, [record.tracks_url, record.length]);
 
-  useEffect(() => {
-    const svg = svgRef.current;
+  const attachSvg = useCallback((svg: SVGSVGElement | null) => {
+    svgResizeObserverRef.current?.disconnect();
+    svgResizeObserverRef.current = null;
+    svgRef.current = svg;
     if (!svg) return;
-    const updateWidth = () => setSvgWidth(Math.max(SVG_WIDTH, Math.round(svg.clientWidth || SVG_WIDTH)));
+    const updateWidth = () => {
+      if (svgRef.current === svg && svg.clientWidth > 0) setSvgWidth(Math.round(svg.clientWidth));
+    };
     updateWidth();
     const observer = new ResizeObserver(updateWidth);
     observer.observe(svg);
-    return () => observer.disconnect();
+    svgResizeObserverRef.current = observer;
   }, []);
 
   useEffect(() => {
     const resetView = { start: 1, end: record.length };
     markerDragRef.current = false;
+    markerPressRef.current = null;
+    trackClickRef.current = null;
+    markerPickedUpRef.current = false;
+    setMarkerPickedUp(false);
     markerDragPointRef.current = null;
     stopMarkerAutoPan();
     viewRef.current = resetView;
@@ -656,6 +730,25 @@ function TrackPanel({
     onSelectedFeatureChange(null);
     onSelectedBlockChange(null);
   }, [record.accession_id, record.length]);
+
+  useEffect(() => {
+    if (!markerPickedUp) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") finishMarkerMove();
+    };
+    const onOutsidePointerDown = (event: globalThis.PointerEvent) => {
+      if (!svgRef.current?.contains(event.target as Node)) finishMarkerMove();
+    };
+    const onBlur = () => finishMarkerMove();
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onOutsidePointerDown);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onOutsidePointerDown);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [markerPickedUp]);
 
   useEffect(() => {
     return () => {
@@ -688,6 +781,8 @@ function TrackPanel({
 
   const trackRight = svgWidth - 16;
   const trackWidth = trackRight - TRACK_LEFT;
+  const codonCapacity = codonLabelCapacity(trackWidth);
+  const minimumZoomWindow = Math.min(MIN_ZOOM_WINDOW_NT, codonCapacity);
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -706,7 +801,7 @@ function TrackPanel({
           return clampView({ start: current.start + deltaNt, end: current.end + deltaNt }, record.length);
         }
         const currentWidth = current.end - current.start + 1;
-        const nextWidth = clamp(Math.round(currentWidth * (event.deltaY > 0 ? 1.25 : 0.8)), MIN_ZOOM_WINDOW_NT, record.length);
+        const nextWidth = clamp(Math.round(currentWidth * (event.deltaY > 0 ? 1.25 : 0.8)), minimumZoomWindow, record.length);
         const focus = xToPosition(point.x, current, trackRight);
         const focusRatio = clamp((point.x - TRACK_LEFT) / trackWidth, 0, 1);
         const nextStart = Math.round(focus - nextWidth * focusRatio);
@@ -716,7 +811,7 @@ function TrackPanel({
 
     svg.addEventListener("wheel", handleWheel, { passive: false });
     return () => svg.removeEventListener("wheel", handleWheel);
-  }, [record.length, svgWidth, trackRight, trackWidth]);
+  }, [record.length, svgWidth, trackRight, trackWidth, minimumZoomWindow]);
 
   const markerInView = position >= view.start && position <= view.end;
   const markerX = markerInView ? positionToX(position, view, trackRight) : TRACK_LEFT;
@@ -726,9 +821,10 @@ function TrackPanel({
   const qualifyingOrfCount = activeSixFrame
     ? Object.values(activeSixFrame.frames).reduce((count, frame) => count + frame.orfs.length, 0)
     : null;
-  const validPeaks = record.top_peaks.filter(isValidPeak);
-  const noPrfCall = validPeaks.length > 0 && !validPeaks.some(isPrfCall);
-  const selectedPeakClassProbabilities = classProbabilityValuesAtPosition(probabilityTracks, peak.pos);
+  const validPeaks = validPeaksForRecord(record);
+  const noPrfCall = allCandidatesAreNoPrf(validPeaks);
+  const candidateOrder = candidateOrderPresentation(validPeaks);
+  const selectedPeakClassProbabilities = peakProbabilityValues(peak, probabilityTracks);
   const visibleSixFrame = useMemo(
     () => buildVisibleSixFrame(activeSixFrame, view, trackRight),
     [activeSixFrame, view, trackRight]
@@ -753,7 +849,7 @@ function TrackPanel({
     ),
     [sequence, position, features, record.accession_id, productContextKey, record.strand]
   );
-  const codonZoomActive = view.end - view.start + 1 <= CODON_ZOOM_MAX_NT;
+  const codonZoomActive = view.end - view.start + 1 <= codonCapacity;
   const inlineCodonRows = useMemo(
     () => codonZoomActive && sequenceState === "ready"
       ? buildCodonFrameRows(sequence, productRows, shift, position, record.strand ?? "+", view)
@@ -767,6 +863,17 @@ function TrackPanel({
       window.cancelAnimationFrame(markerAutoPanRef.current);
       markerAutoPanRef.current = null;
     }
+  }
+
+  function finishMarkerMove() {
+    markerDragRef.current = false;
+    markerPressRef.current = null;
+    markerPickedUpRef.current = false;
+    markerDragPointRef.current = null;
+    stopMarkerAutoPan();
+    setMarkerPickedUp(false);
+    setDrag(null);
+    setTooltip(null);
   }
 
   function startMarkerAutoPan() {
@@ -802,14 +909,14 @@ function TrackPanel({
   }
 
   const startMarkerDrag = (event: PointerEvent<SVGElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
     event.stopPropagation();
+    markerPressRef.current = { x: event.clientX, y: event.clientY, moved: false };
     markerDragRef.current = true;
     markerDragPointRef.current = svgPoint(event, svgRef.current, svgWidth);
     setDrag({ mode: "marker" });
     svgRef.current?.setPointerCapture(event.pointerId);
-    if (isMarkerAutoPanPoint(markerDragPointRef.current.x, trackRight)) {
-      startMarkerAutoPan();
-    }
   };
 
   const updateMarkerFromPointer = (event: PointerEvent<SVGSVGElement>) => {
@@ -835,7 +942,7 @@ function TrackPanel({
     const overlap = markerInView && isSelectedCursorArea(x, y, markerX)
       ? overlapContextTooltipContent(productContextOptions, position, productContextKey)
       : null;
-    const product = productTooltipContent(productRows, shift, x, y, nextPosition, view, trackRight);
+    const product = productTooltipContent(productRows, x, y, nextPosition, view, trackRight);
     const selectedContext = selectedProductContextOption(productContextOptions, productContextKey);
     const feature = selectedContext && isFeatureTrackArea(x, y, trackRight)
       ? selectedContext.feature
@@ -890,6 +997,11 @@ function TrackPanel({
   const onSvgPointerMove = (event: PointerEvent<SVGSVGElement>) => {
     const point = svgPoint(event, svgRef.current, svgWidth);
     if (drag?.mode === "marker") {
+      const press = markerPressRef.current;
+      if (press && !press.moved) {
+        press.moved = Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4;
+        if (!press.moved) return;
+      }
       updateMarkerFromPointer(event);
       return;
     }
@@ -918,46 +1030,53 @@ function TrackPanel({
         <div className="track-tools">
           <span className="track-range-pill">
             view {view.start.toLocaleString()}-{view.end.toLocaleString()} / genome {record.length.toLocaleString()} nt
-            {showWinningStrand ? ` · winning strand ${record.strand ?? "+"}` : ""}
+            {showWinningStrand ? ` · selected strand ${record.strand ?? "unspecified"}` : ""}
           </span>
           {sequenceState === "ready" && !showInlineCodons ? (
             <span className="track-codon-hint">Zoom in to reveal aligned DNA / protein</span>
           ) : null}
-          <button type="button" onClick={() => setView(zoomView(view, record.length, 0.65, position))}>Zoom in</button>
-          <button type="button" onClick={() => setView(zoomView(view, record.length, 1.45, position))}>Zoom out</button>
+          <button type="button" onClick={() => setView(zoomView(view, record.length, 0.65, position, minimumZoomWindow))}>Zoom in</button>
+          <button type="button" onClick={() => setView(zoomView(view, record.length, 1.45, position, minimumZoomWindow))}>Zoom out</button>
           <button type="button" onClick={() => setView({ start: 1, end: record.length })}>Reset view</button>
         </div>
       </div>
       {annotationMessage ? <p className="annotation-note">{annotationMessage}</p> : null}
+      <p className="annotation-note" role="status">
+        {sequenceState === "loading" ? "Loading the original sequence…" : sequenceState === "ready" ? (
+          <a href={apiUrl(record.sequence_url)}>Original sequence (JSON)</a>
+        ) : "The input sequence could not be loaded. Sequence access is independent of Prokka annotation."}
+      </p>
       {noPrfCall ? (
         <div className="prediction-result-note no-prf-result" role="status">
-          <strong>No PRF predicted for this sequence.</strong>
+          <strong>No PRF calls among the returned candidates.</strong>
           <span>
-            PRForm completed successfully; all {validPeaks.length} ranked candidate {validPeaks.length === 1 ? "position was" : "positions were"} classified as type 0 (no frameshift).
+            All {validPeaks.length} returned candidate {validPeaks.length === 1 ? "position was" : "positions were"} classified as type 0 (no frameshift). This summary covers these candidates only.
           </span>
-          {selectedPeakClassProbabilities ? (
-            <ClassProbabilitySummary
-              values={selectedPeakClassProbabilities}
-              label={`Selected rank #${peak.rank} at nt ${peak.pos.toLocaleString()} (pip class probabilities)`}
-            />
-          ) : probabilityTrackState === "loading" ? (
-            <span>Loading the pip class probabilities for the selected candidate…</span>
-          ) : null}
           {qualifyingOrfCount === 0 ? (
             <span>
               {record.length < MIN_SIX_FRAME_ORF_NT
                 ? `This ${record.length.toLocaleString()} nt sequence is shorter than the ${MIN_SIX_FRAME_ORF_NT} nt ORF display minimum.`
                 : `No qualifying ORF of at least ${MIN_SIX_FRAME_ORF_NT} nt was found.`}
-              {" DNA/RNA/protein translations and stop codons remain available below."}
+              {" Original sequence availability is reported separately."}
             </span>
           ) : null}
         </div>
       ) : null}
-      <p className="peak-tabs-label">
-        {noPrfCall ? "Ranked candidate positions (all classified no PRF)" : "Ranked candidate positions"}
-      </p>
+      <ClassProbabilitySummary
+        values={selectedPeakClassProbabilities}
+        label={`Model class probabilities at candidate #${peak.rank}, position ${peak.pos.toLocaleString()} (1-based) · model-track strand ${record.probability_strand ?? "unspecified"}`}
+      />
+      {probabilityTrackState !== "ready" ? (
+        <p className="annotation-note" role="status">
+          {probabilityTrackState === "loading"
+            ? "Loading full probability tracks; showing returned candidate values where available."
+            : "Full probability tracks could not be loaded. Showing returned candidate values where available; n/a means unavailable."}
+        </p>
+      ) : null}
+      <p className="peak-tabs-label">{candidateOrder.heading}</p>
+      <p className="score-explanation">{candidateOrder.description}</p>
       <div className="peak-tabs">
-        {record.top_peaks.map((nextPeak, index) => (
+        {validPeaks.map((nextPeak, index) => (
           <button
             key={nextPeak.rank}
             type="button"
@@ -970,16 +1089,57 @@ function TrackPanel({
           </button>
         ))}
       </div>
+      <p className="score-explanation">
+        When zoomed out, each probability bar shows the highest class probability in a group of positions. Zoom in for individual positions.
+      </p>
+      <p className="marker-interaction-hint" role="status">
+        {markerPickedUp
+          ? "Marker picked up — move the pointer, then click to place. Escape releases it."
+          : "Click empty track space to place the marker. Click a block to inspect it. Click the black marker to pick it up, or drag it normally."}
+      </p>
       <svg
-        ref={svgRef}
-        className="track-svg browser-track"
+        ref={attachSvg}
+        className={`track-svg browser-track${markerPickedUp ? " marker-picked-up" : ""}`}
         viewBox={`0 0 ${svgWidth} ${SVG_HEIGHT}`}
+        height={SVG_HEIGHT}
         preserveAspectRatio="none"
         role="img"
         aria-label={showInlineCodons
           ? "Genome annotations, frameshift products with embedded DNA and protein codons, per-nucleotide PRF probabilities, and six-frame ORF tracks"
           : "Genome annotations, frameshift products, per-nucleotide PRF probabilities, and six-frame ORF tracks"}
+        onPointerDownCapture={(event) => {
+          trackClickRef.current = event.button === 0 ? {
+            x: event.clientX,
+            y: event.clientY,
+            moved: false,
+            placeMarker: false,
+          } : null;
+          if (!markerPickedUpRef.current || event.button !== 0) return;
+          event.preventDefault();
+          event.stopPropagation();
+          updateMarkerFromPointer(event);
+          finishMarkerMove();
+        }}
+        onPointerMoveCapture={(event) => {
+          const press = trackClickRef.current;
+          if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4) {
+            press.moved = true;
+          }
+        }}
+        onClick={(event) => {
+          const press = trackClickRef.current;
+          trackClickRef.current = null;
+          // Only a gesture that started on empty coordinate space can place a
+          // marker. Block selection, controls and marker dragging own theirs.
+          if (!press || press.moved || !press.placeMarker || event.button !== 0) return;
+          const point = svgPoint(event, svgRef.current, svgWidth);
+          if (!point.inViewBox || !isCoordinateArea(point.x, point.y, trackRight)) return;
+          const nextPosition = clamp(xToPosition(point.x, viewRef.current, trackRight), 1, record.length);
+          markerPositionRef.current = nextPosition;
+          onPositionChange(nextPosition);
+        }}
         onPointerDown={(event) => {
+          if (event.button !== 0) return;
           const point = svgPoint(event, svgRef.current, svgWidth);
           if (point.inViewBox && isMinimapArea(point.x, point.y, trackRight)) {
             const viewWidth = view.end - view.start + 1;
@@ -993,7 +1153,7 @@ function TrackPanel({
             return;
           }
           const nextPosition = clamp(xToPosition(point.x, view, trackRight), 1, record.length);
-          const productHit = productTooltipContent(productRows, shift, point.x, point.y, nextPosition, view, trackRight);
+          const productHit = productTooltipContent(productRows, point.x, point.y, nextPosition, view, trackRight);
           if (pinTrackBlock(productHit, point.x, point.y, nextPosition)) {
             return;
           }
@@ -1030,26 +1190,36 @@ function TrackPanel({
             });
             return;
           }
+          // No block or control handled this press: a click places the marker,
+          // while movement turns the same background gesture into a pan.
+          if (trackClickRef.current) trackClickRef.current.placeMarker = true;
           setDrag({ mode: "pan", x: point.x, view });
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={onSvgPointerMove}
         onPointerUp={(event) => {
-          markerDragRef.current = false;
-          markerDragPointRef.current = null;
-          stopMarkerAutoPan();
-          setDrag(null);
+          const press = markerPressRef.current;
+          if (markerDragRef.current && press && !press.moved) {
+            markerPressRef.current = null;
+            markerPickedUpRef.current = true;
+            setMarkerPickedUp(true);
+          } else {
+            finishMarkerMove();
+          }
           if (event.currentTarget.hasPointerCapture(event.pointerId)) {
             event.currentTarget.releasePointerCapture(event.pointerId);
           }
         }}
         onPointerCancel={() => {
-          markerDragRef.current = false;
-          markerDragPointRef.current = null;
-          stopMarkerAutoPan();
-          setDrag(null);
+          trackClickRef.current = null;
+          finishMarkerMove();
         }}
         onPointerLeave={() => {
+          if (markerPickedUpRef.current) {
+            markerDragPointRef.current = null;
+            stopMarkerAutoPan();
+            setTooltip(null);
+          }
           if (!drag) setTooltip(null);
         }}
       >
@@ -1101,12 +1271,17 @@ function TrackPanel({
           trackRight={trackRight}
         />
 
-        {record.top_peaks.map((nextPeak, index) => {
+        {validPeaks.map((nextPeak, index) => {
           if (nextPeak.pos < view.start || nextPeak.pos > view.end) return null;
           const x = positionToX(nextPeak.pos, view, trackRight);
           return (
-            <g key={nextPeak.rank} className={nextPeak.rank === peak.rank ? "peak selected-peak" : "peak"} onClick={() => onPeakChange(index)}>
-              <title>{peakSourceLabel(nextPeak)} {nextPeak.rank}: click to select</title>
+            <g
+              key={nextPeak.rank}
+              className={nextPeak.rank === peak.rank ? "peak selected-peak" : "peak"}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() => onPeakChange(index)}
+            >
+              <title>{`${peakSourceLabel(nextPeak)} ${nextPeak.rank}: click to select`}</title>
               <line x1={x} y1={FEATURE_PEAK_TOP} x2={x} y2={FEATURE_PEAK_BOTTOM} className="peak-hit" />
               <line x1={x} y1={FEATURE_PEAK_TOP} x2={x} y2={FEATURE_PEAK_BOTTOM} />
               <circle cx={x} cy="26" r={nextPeak.rank === peak.rank ? 6 : 4} />
@@ -1116,7 +1291,7 @@ function TrackPanel({
 
         {markerInView ? (
           <g className="selected-position-cursor">
-            <title>Selected position: drag left or right</title>
+            <title>Selected position: click to pick up and click to place, or drag left or right</title>
             <line
               x1={markerX}
               y1="18"
@@ -1222,7 +1397,7 @@ function ClassProbabilitySummary({
           <span>+1 PRF</span>
         </div>
         <div>
-          <dt>P(any PRF)</dt>
+          <dt>P(PRF)</dt>
           <dd>{formatPercent(values.anyPrf)}</dd>
           <span>P(−1) + P(+1)</span>
         </div>
@@ -1321,6 +1496,12 @@ function ProbabilityTrack({
               >
                 <title>{nextSeries.label}</title>
               </path>
+              {nextSeries.points.some((point) => !Number.isFinite(point.value)) ? (
+                <text x={TRACK_LEFT + 4} y={nextSeries.laneTop + 12} className="probability-track-message">
+                  {nextSeries.points.every((point) => !Number.isFinite(point.value))
+                    ? "Values unavailable (n/a)" : "Missing values shown as gaps (n/a)"}
+                </text>
+              ) : null}
             </g>
           ))}
         </g>
@@ -1372,11 +1553,10 @@ function RecordDetailsModal({
     };
   }, [record.tracks_url, record.length]);
 
-  const tracksMessage = tracksLoading
-    ? "Loading per-nucleotide probability outputs..."
-    : tracksError ?? "Per-nucleotide probability outputs unavailable.";
-  const validPeaks = record.top_peaks.filter(isValidPeak);
-  const noPrfCall = validPeaks.length > 0 && !validPeaks.some(isPrfCall);
+  const validPeaks = validPeaksForRecord(record);
+  const noPrfCall = allCandidatesAreNoPrf(validPeaks);
+  const score = sequenceScorePresentation(record);
+  const candidateOrder = candidateOrderPresentation(validPeaks);
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
@@ -1401,333 +1581,82 @@ function RecordDetailsModal({
             <strong>{record.length.toLocaleString()} nt</strong>
           </div>
           <div>
-            <span>Highest P(any PRF)</span>
-            <strong>{formatProbabilityDetail(record.sequence_prob)}</strong>
+            <span title={score.description}>{score.label}</span>
+            <strong>{score.isProbability ? formatProbabilityDetail(record.sequence_prob) : formatProbRaw(record.sequence_prob)}</strong>
           </div>
           {showWinningStrand ? (
             <div>
-              <span>Winning Strand</span>
-              <strong>{record.strand ?? "+"}</strong>
+              <span>Selected Strand</span>
+              <strong>{record.strand ?? "unspecified"}</strong>
             </div>
           ) : null}
         </div>
 
+        <p className="score-explanation">{score.description}</p>
+        {validPeaks.some((peak) => peak.source === "gff_ribosomal_slippage") ? (
+          <p className="score-explanation">
+            Annotation calls use strand {record.strand ?? "unspecified"}.
+            Probabilities describe model tracks on strand {record.probability_strand ?? "unspecified"}; they are not annotation confidence scores.
+          </p>
+        ) : null}
+
         {noPrfCall ? (
           <div className="prediction-result-note no-prf-result compact-result-note">
-            <strong>No PRF predicted.</strong>
-            <span>Every ranked candidate position was classified as type 0; the probability tracks are still available below.</span>
+            <strong>No PRF calls among the returned candidates.</strong>
+            <span>Every returned candidate position was classified as type 0 (no PRF). This summary covers these candidates only.</span>
           </div>
         ) : null}
 
-        <h3>{noPrfCall ? "Ranked Candidate Positions" : "Top Predictions"}</h3>
+        <h3>{candidateOrder.heading}</h3>
+        <p className="score-explanation">
+          {candidateOrder.description} Missing probabilities appear as n/a; zero is a returned value of zero.
+        </p>
+        {tracksLoading || tracksError ? (
+          <p role="status">
+            {tracksLoading ? "Loading per-position values..." : "Could not load tracks; showing candidate values where available (n/a otherwise)."}
+          </p>
+        ) : null}
         <table className="record-detail-table">
           <thead>
             <tr>
-              <th>Rank</th>
-              <th>Position</th>
-              <th>Final Call</th>
+              <th>Rank / order</th>
+              <th>Position (1-based)</th>
+              <th>Candidate class</th>
+              <th>Call source</th>
               <th>P(0)</th>
               <th>P(−1)</th>
               <th>P(+1)</th>
-              <th>P(any PRF)</th>
+              <th>P(−1) + P(+1)</th>
             </tr>
           </thead>
           <tbody>
-            {record.top_peaks.length > 0 ? record.top_peaks.map((peak) => {
-              const probabilities = classProbabilityValuesAtPosition(tracks, peak.pos);
+            {validPeaks.length > 0 ? validPeaks.map((peak) => {
+              const probabilities = peakProbabilityValues(peak, tracks);
               return (
                 <tr key={`${peak.rank}-${peak.pos}-${peak.type}`}>
                   <td>{peak.rank}</td>
                   <td>{peak.pos.toLocaleString()}</td>
                   <td>{peak.type === 0 ? "0 / No PRF" : labelType(peak.type)}</td>
-                  <td>{formatProbabilityDetail(probabilities?.noPrf ?? peak.no_PRF_prob ?? null)}</td>
-                  <td>{formatProbabilityDetail(probabilities?.minus1 ?? peak.minus1_PRF_prob ?? null)}</td>
-                  <td>{formatProbabilityDetail(probabilities?.plus1 ?? peak.plus1_PRF_prob ?? null)}</td>
-                  <td>{formatProbabilityDetail(probabilities?.anyPrf ?? peak.prob)}</td>
+                  <td>{peak.source === "gff_ribosomal_slippage" ? "Annotation" : peak.source === "model" ? "Model" : "Unspecified"}</td>
+                  <td>{formatProbabilityDetail(probabilities.noPrf)}</td>
+                  <td>{formatProbabilityDetail(probabilities.minus1)}</td>
+                  <td>{formatProbabilityDetail(probabilities.plus1)}</td>
+                  <td>{formatProbabilityDetail(probabilities.anyPrf)}</td>
                 </tr>
               );
             }) : (
               <tr>
-                <td colSpan={7}>No predicted sites were returned.</td>
+                <td colSpan={8}>No ranked candidates were returned.</td>
               </tr>
             )}
           </tbody>
         </table>
 
-        <div className="record-probability-panel">
-          <h3>Per-Nucleotide Probability Outputs</h3>
-          <p className="record-probability-note">
-            The model returns arrays of length {record.length.toLocaleString()}: one probability value for each nucleotide position.
-          </p>
-          {tracks ? (
-            <ProbabilityLinePlot tracks={tracks} peaks={record.top_peaks} />
-          ) : (
-            <div className="record-probability-empty">{tracksMessage}</div>
-          )}
-        </div>
       </section>
     </div>
   );
 }
 
-function ProbabilityLinePlot({ tracks, peaks }: { tracks: TrackBundle; peaks: Peak[] }) {
-  const fullPlotWidth = probabilityTrackPlotWidth(tracks.length);
-  const zoomWindow = probabilityZoomWindow(tracks.length, peaks[0]?.pos ?? 1);
-  const zoomPlotWidth = 1040;
-  const height = 330;
-  const plotLeft = 58;
-  const plotRight = 24;
-  const plotTop = 18;
-  const plotBottom = 46;
-  const fullWidth = plotLeft + fullPlotWidth + plotRight;
-  const zoomWidth = plotLeft + zoomPlotWidth + plotRight;
-  const plotHeight = height - plotTop - plotBottom;
-  const series = [
-    { key: "minus1", label: "P(-1 PRF)", values: tracks.minus1, className: "probability-line-minus" },
-    { key: "plus1", label: "P(+1 PRF)", values: tracks.plus1, className: "probability-line-plus" },
-  ];
-  const ticks = [0, 0.25, 0.5, 0.75, 1];
-  const positionTicks = probabilityPositionTicks(tracks.length);
-  const maxLinePoints = Math.min(tracks.length, 50000);
-  const xForFullIndex = (index0: number) => plotLeft + (index0 / Math.max(1, tracks.length - 1)) * fullPlotWidth;
-  const xForZoomIndex = (index0: number) => plotLeft + ((index0 - zoomWindow.start0) / Math.max(1, zoomWindow.end0 - zoomWindow.start0 - 1)) * zoomPlotWidth;
-  const yForValue = (value: number) => plotTop + plotHeight - safeProbability(value) * plotHeight;
-  const visiblePeaks = peaks
-    .map((peak) => ({ peak, index0: clamp(peak.pos - 1, 0, tracks.length - 1) }))
-    .slice(0, 10);
-  const zoomPeaks = visiblePeaks.filter(({ index0 }) => index0 >= zoomWindow.start0 && index0 < zoomWindow.end0);
-  const zoomPositionTicks = [zoomWindow.start0 + 1, zoomWindow.end0];
-  const renderLegend = () => (
-    <div className="probability-chart-legend">
-      {series.map((nextSeries) => (
-        <span key={nextSeries.key}>
-          <i className={nextSeries.className} aria-hidden="true" />
-          {nextSeries.label}
-        </span>
-      ))}
-    </div>
-  );
-
-  return (
-    <>
-      <div className="probability-chart-shell probability-track-shell">
-        <div className="probability-chart-copy">
-          <strong>Scrollable probability track</strong>
-          <span>
-            Scroll left/right to inspect the full record. The x-axis is absolute nucleotide position; the two tracks show P(-1 PRF) and P(+1 PRF) at every nucleotide.
-          </span>
-        </div>
-        {renderLegend()}
-        <div className="probability-track-viewport" tabIndex={0} aria-label="Scrollable per-nucleotide probability track">
-          <svg
-            className="probability-line-chart probability-track-chart"
-            viewBox={`0 0 ${fullWidth} ${height}`}
-            role="img"
-            aria-label="Per-nucleotide probability track"
-            style={{ width: `${fullWidth}px` }}
-          >
-            <rect x={plotLeft} y={plotTop} width={fullPlotWidth} height={plotHeight} className="probability-plot-bg" />
-            {ticks.map((tick) => {
-              const y = yForValue(tick);
-              return (
-                <g key={tick}>
-                  <line x1={plotLeft} y1={y} x2={fullWidth - plotRight} y2={y} className="probability-grid-line" />
-                  <text x={plotLeft - 10} y={y + 4} textAnchor="end" className="probability-axis-label">
-                    {Math.round(tick * 100)}%
-                  </text>
-                </g>
-              );
-            })}
-            {positionTicks.map((position1) => {
-              const x = xForFullIndex(position1 - 1);
-              return (
-                <g key={position1}>
-                  <line x1={x} y1={plotTop} x2={x} y2={plotTop + plotHeight} className="probability-position-grid" />
-                  <text x={x} y={height - 12} textAnchor="middle" className="probability-axis-label">
-                    {position1.toLocaleString()}
-                  </text>
-                </g>
-              );
-            })}
-            <line x1={plotLeft} y1={plotTop} x2={plotLeft} y2={plotTop + plotHeight} className="probability-axis" />
-            <line x1={plotLeft} y1={plotTop + plotHeight} x2={fullWidth - plotRight} y2={plotTop + plotHeight} className="probability-axis" />
-            <text x={plotLeft + fullPlotWidth / 2} y={height - 28} textAnchor="middle" className="probability-axis-label">
-              absolute nucleotide position
-            </text>
-            <text
-              x={18}
-              y={plotTop + plotHeight / 2}
-              textAnchor="middle"
-              className="probability-axis-label"
-              transform={`rotate(-90 18 ${plotTop + plotHeight / 2})`}
-            >
-              probability
-            </text>
-            {series.map((nextSeries) => (
-              <path
-                key={nextSeries.key}
-                d={probabilityLinePath(nextSeries.values, plotLeft, plotTop, fullPlotWidth, plotHeight, 0, tracks.length, maxLinePoints)}
-                className={`probability-line ${nextSeries.className}`}
-              >
-                <title>{nextSeries.label}</title>
-              </path>
-            ))}
-            {visiblePeaks.map(({ peak, index0 }) => {
-              const x = xForFullIndex(index0);
-              const value = probabilityAtPeak(tracks, peak);
-              const y = value === null ? plotTop + 12 : yForValue(value);
-              const labelX = clamp(x + 7, plotLeft + 4, fullWidth - plotRight - 20);
-              const labelY = clamp(y - 8 - ((peak.rank - 1) % 3) * 12, plotTop + 12, plotTop + plotHeight - 4);
-              return (
-                <g key={`${peak.rank}-${peak.pos}-${peak.type}`} className="probability-peak-marker">
-                  <title>
-                    Rank {peak.rank}, pos {peak.pos.toLocaleString()}, {peakPredictionSummary(peak)}
-                  </title>
-                  <line x1={x} y1={plotTop} x2={x} y2={plotTop + plotHeight} />
-                  {value === null ? null : <circle cx={x} cy={y} r="4" />}
-                  <text x={labelX} y={labelY}>#{peak.rank}</text>
-                </g>
-              );
-            })}
-          </svg>
-        </div>
-        <div className="probability-track-scroll-hint">
-          Horizontal scroll track: drag the scrollbar or use Shift + mouse wheel to move along the record.
-        </div>
-        {visiblePeaks.length > 0 ? (
-          <div className="probability-peak-list" aria-label="Top prediction markers visible in this track">
-            {visiblePeaks.map(({ peak }) => (
-              <span key={`${peak.rank}-${peak.pos}-${peak.type}-summary`}>
-                <strong>#{peak.rank}</strong>
-                pos {peak.pos.toLocaleString()}, {peakPredictionSummary(peak)}
-              </span>
-            ))}
-          </div>
-        ) : null}
-      </div>
-
-      <div className="probability-chart-shell">
-        <div className="probability-chart-copy">
-          <strong>Zoom around top prediction cluster</strong>
-          <span>
-            Absolute positions {zoomWindow.start0 + 1}-{zoomWindow.end0}, centered on rank 1 at pos {peaks[0]?.pos.toLocaleString() ?? "1"}. The bottom is 0% probability and the top is 100%.
-          </span>
-        </div>
-        {renderLegend()}
-        <svg
-          className="probability-line-chart"
-          viewBox={`0 0 ${zoomWidth} ${height}`}
-          role="img"
-          aria-label="Zoomed per-nucleotide probability plot around top prediction cluster"
-        >
-          <rect x={plotLeft} y={plotTop} width={zoomPlotWidth} height={plotHeight} className="probability-plot-bg" />
-          {ticks.map((tick) => {
-            const y = yForValue(tick);
-            return (
-              <g key={tick}>
-                <line x1={plotLeft} y1={y} x2={zoomWidth - plotRight} y2={y} className="probability-grid-line" />
-                <text x={plotLeft - 10} y={y + 4} textAnchor="end" className="probability-axis-label">
-                  {Math.round(tick * 100)}%
-                </text>
-              </g>
-            );
-          })}
-          {zoomPositionTicks.map((position1) => {
-            const x = xForZoomIndex(position1 - 1);
-            return (
-              <g key={position1}>
-                <line x1={x} y1={plotTop} x2={x} y2={plotTop + plotHeight} className="probability-position-grid" />
-                <text x={x} y={height - 12} textAnchor="middle" className="probability-axis-label">
-                  {position1.toLocaleString()}
-                </text>
-              </g>
-            );
-          })}
-          <line x1={plotLeft} y1={plotTop} x2={plotLeft} y2={plotTop + plotHeight} className="probability-axis" />
-          <line x1={plotLeft} y1={plotTop + plotHeight} x2={zoomWidth - plotRight} y2={plotTop + plotHeight} className="probability-axis" />
-          <text x={plotLeft + zoomPlotWidth / 2} y={height - 28} textAnchor="middle" className="probability-axis-label">
-            absolute nucleotide position
-          </text>
-          <text
-            x={18}
-            y={plotTop + plotHeight / 2}
-            textAnchor="middle"
-            className="probability-axis-label"
-            transform={`rotate(-90 18 ${plotTop + plotHeight / 2})`}
-          >
-            probability
-          </text>
-          {series.map((nextSeries) => (
-            <path
-              key={nextSeries.key}
-              d={probabilityLinePath(
-                nextSeries.values,
-                plotLeft,
-                plotTop,
-                zoomPlotWidth,
-                plotHeight,
-                zoomWindow.start0,
-                zoomWindow.end0,
-                Math.min(zoomWindow.end0 - zoomWindow.start0, 1600)
-              )}
-              className={`probability-line ${nextSeries.className}`}
-            >
-              <title>{nextSeries.label}</title>
-            </path>
-          ))}
-          {zoomPeaks.map(({ peak, index0 }) => {
-            const x = xForZoomIndex(index0);
-            const value = probabilityAtPeak(tracks, peak);
-            const y = value === null ? plotTop + 12 : yForValue(value);
-            const labelX = clamp(x + 7, plotLeft + 4, zoomWidth - plotRight - 20);
-            const labelY = clamp(y - 8 - ((peak.rank - 1) % 3) * 12, plotTop + 12, plotTop + plotHeight - 4);
-            return (
-              <g key={`${peak.rank}-${peak.pos}-${peak.type}-zoom`} className="probability-peak-marker">
-                <title>
-                  Rank {peak.rank}, pos {peak.pos.toLocaleString()}, {peakPredictionSummary(peak)}
-                </title>
-                <line x1={x} y1={plotTop} x2={x} y2={plotTop + plotHeight} />
-                {value === null ? null : <circle cx={x} cy={y} r="4" />}
-                <text x={labelX} y={labelY}>#{peak.rank}</text>
-              </g>
-            );
-          })}
-        </svg>
-      </div>
-    </>
-  );
-}
-
-function probabilityTrackPlotWidth(length: number) {
-  return clamp(Math.round(length * 0.35), 1040, 18000);
-}
-
-function probabilityZoomWindow(length: number, anchorPosition1: number) {
-  const windowSize = Math.min(501, Math.max(1, length));
-  const anchor0 = clamp(anchorPosition1 - 1, 0, Math.max(0, length - 1));
-  const start0 = clamp(anchor0 - Math.floor(windowSize / 2), 0, Math.max(0, length - windowSize));
-  return {
-    start0,
-    end0: start0 + windowSize,
-  };
-}
-
-function probabilityPositionTicks(length: number) {
-  const step = niceProbabilityTickStep(Math.max(1, length / 18));
-  const ticks = [1];
-  for (let position = step <= 1 ? 2 : step; position < length; position += step) {
-    ticks.push(position);
-  }
-  if (ticks[ticks.length - 1] !== length) ticks.push(length);
-  return ticks;
-}
-
-function niceProbabilityTickStep(rawStep: number) {
-  const power = Math.pow(10, Math.floor(Math.log10(rawStep)));
-  const fraction = rawStep / power;
-  const niceFraction = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10;
-  return Math.max(1, niceFraction * power);
-}
 
 function TrackTooltip({ tooltip, svgWidth }: { tooltip: TrackTooltipState; svgWidth: number }) {
   const lines = tooltipLines(tooltip);
@@ -2167,6 +2096,7 @@ function FrameshiftPanel({
 }) {
   const [sequence, setSequence] = useState("");
   const [features, setFeatures] = useState<AnnotationFeature[]>([]);
+  const [sequenceState, setSequenceState] = useState<"loading" | "ready" | "unavailable">("loading");
   const [windowNt, setWindowNt] = useState(1000);
   const [fusionFlash, setFusionFlash] = useState(false);
   const [fusionAck, setFusionAck] = useState(false);
@@ -2176,16 +2106,23 @@ function FrameshiftPanel({
   const fusionTimerRef = useRef<number | null>(null);
   const fusionAckTimerRef = useRef<number | null>(null);
   const copyAckTimerRef = useRef<number | null>(null);
-  const selectionDetailsRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    setSequence("");
+    setSequenceState("loading");
     apiJson<SequencePayload>(record.sequence_url)
       .then((payload) => {
-        if (!cancelled) setSequence(payload.sequence);
+        if (!cancelled) {
+          setSequence(payload.sequence);
+          setSequenceState(payload.sequence ? "ready" : "unavailable");
+        }
       })
       .catch(() => {
-        if (!cancelled) setSequence("");
+        if (!cancelled) {
+          setSequence("");
+          setSequenceState("unavailable");
+        }
       });
     return () => {
       cancelled = true;
@@ -2201,7 +2138,9 @@ function FrameshiftPanel({
         return response.text();
       })
       .then((text) => {
-        if (!cancelled) setFeatures(parseGffFeatures(text));
+        if (!cancelled) {
+          setFeatures(parseGffFeatures(text).filter((feature) => feature.seqid === record.accession_id));
+        }
       })
       .catch(() => {
         if (!cancelled) setFeatures([]);
@@ -2209,7 +2148,7 @@ function FrameshiftPanel({
     return () => {
       cancelled = true;
     };
-  }, [record.annotations.annotation_url]);
+  }, [record.annotations.annotation_url, record.accession_id]);
 
   const products = useMemo(
     () => computeFrameshiftProducts(
@@ -2224,6 +2163,10 @@ function FrameshiftPanel({
     [sequence, position, windowNt, features, record.accession_id, productContextKey, record.strand]
   );
   const product = products.byShift[shift];
+  const exploratoryProduct = (peak.type !== -1 && peak.type !== 1) || position !== peak.pos || shift !== peak.type;
+  const productMessage = sequenceState === "unavailable"
+    ? "The input sequence could not be loaded. Refresh the page to retry."
+    : products.message;
 
   useEffect(() => {
     return () => {
@@ -2239,13 +2182,6 @@ function FrameshiftPanel({
     setCopyAck(false);
   }, [record.accession_id, position, shift]);
 
-  useEffect(() => {
-    if (!selectedBlock && !selectedFeature) return;
-    const frame = window.requestAnimationFrame(() => {
-      selectionDetailsRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [selectedBlock, selectedFeature]);
 
   const showFusion = () => {
     if (!product.fusion) return;
@@ -2272,21 +2208,27 @@ function FrameshiftPanel({
   return (
     <section className="panel-block">
       <div className="panel-header">
-        <h2>{peak.type === 0 ? "Candidate Sequence Context" : "Frameshift Product"}</h2>
-        {peak.type === 0 ? null : (
+        <h2>{exploratoryProduct ? "Candidate Sequence Context" : "Frameshift Product Preview"}</h2>
+        {exploratoryProduct ? null : (
           <button type="button" className={copyAck ? "action-confirmed" : ""} onClick={copyFusion} disabled={!product.fusion}>
-            {copyAck ? "Copied" : "Copy protein"}
+            {copyAck ? "Copied" : "Copy preview protein"}
           </button>
         )}
       </div>
-      {peak.type === 0 ? (
-        <p className="exploratory-product-note">
-          No frameshift product was generated: this ranked position is a type-0 / no-PRF call. The translations below are exploratory sequence context, not a predicted fusion protein.
-        </p>
+      <p className="exploratory-product-note">
+        {peak.type === 0
+          ? "This returned candidate is classified as no PRF (type 0). "
+          : peak.type !== -1 && peak.type !== 1
+            ? "This returned candidate has no recorded class. "
+            : `Candidate #${peak.rank}: ${peakPredictionSummary(peak)}. `}
+        Translations are previews for the selected position and shift. Moving the marker or changing the shift does not change the returned call or its probabilities.
+      </p>
+      {sequenceState === "ready" && !products.ready ? (
+        <p className="helper-text" role="status">The original sequence is loaded. Protein context is unavailable at this position.</p>
       ) : null}
       <div className="control-grid">
         <label>
-          Position
+          Position (1-based)
           <input
             type="number"
             min={positionStepBase(peak.pos)}
@@ -2318,7 +2260,7 @@ function FrameshiftPanel({
           </div>
           <SequenceBox
             value={product.upstream}
-            fallback={products.message}
+            fallback={productMessage}
             className="upstream-sequence"
             showCopyButton={false}
           />
@@ -2326,12 +2268,12 @@ function FrameshiftPanel({
         </div>
         <div className="product-card">
           <div className="product-card-title">
-            <h3>{peak.type === 0 ? "Selected-frame Translation" : "Downstream Product"}</h3>
-            <CopyIconButton value={product.downstream} label={peak.type === 0 ? "Copy selected-frame translation" : "Copy downstream product"} />
+            <h3>{exploratoryProduct ? "Selected-frame Translation" : "Downstream Product Preview"}</h3>
+            <CopyIconButton value={product.downstream} label={exploratoryProduct ? "Copy selected-frame translation" : "Copy downstream product"} />
           </div>
           <SequenceBox
             value={product.downstream}
-            fallback="No downstream amino acids translated."
+            fallback={products.ready ? "No downstream amino acids translated." : productMessage}
             className={shift === -1 ? "minus-sequence" : "plus-sequence"}
             showCopyButton={false}
           />
@@ -2339,22 +2281,22 @@ function FrameshiftPanel({
         </div>
         <div className="product-card fusion-box">
           <div className="product-card-title">
-            <h3>{peak.type === 0 ? "Hypothetical Fusion" : "Fusion Product"}</h3>
+            <h3>{exploratoryProduct ? "Hypothetical Fusion" : "Fusion Product Preview"}</h3>
             <div className="product-card-actions">
-              <CopyIconButton value={product.fusion ? product.fusion.replace("|", "") : ""} label={peak.type === 0 ? "Copy hypothetical fusion" : "Copy fusion product"} />
+              <CopyIconButton value={product.fusion ? product.fusion.replace("|", "") : ""} label={exploratoryProduct ? "Copy hypothetical fusion" : "Copy fusion product"} />
               <button
                 type="button"
                 className={fusionAck ? "show-fusion-button action-confirmed" : "show-fusion-button"}
                 onClick={showFusion}
                 disabled={!product.fusion}
               >
-                {fusionAck ? "Shown" : peak.type === 0 ? "Show hypothetical" : "Show fusion"}
+                {fusionAck ? "Shown" : exploratoryProduct ? "Show hypothetical" : "Show fusion"}
               </button>
             </div>
           </div>
           <SequenceBox
             value={product.fusion ? product.fusion.replace("|", "") : ""}
-            fallback={products.message}
+            fallback={productMessage}
             className={product.fusion ? "" : "fusion-sequence-box"}
             showCopyButton={false}
           >
@@ -2371,7 +2313,7 @@ function FrameshiftPanel({
           <p>{product.fusion ? `${product.fusion.replace("|", "").length.toLocaleString()} aa total` : " "}</p>
         </div>
       </div>
-      <div ref={selectionDetailsRef} className="selection-detail-stack">
+      <div className="selection-detail-stack">
         <TrackBlockInspector
           selection={selectedBlock}
           onClose={() => onSelectedBlockChange(null)}
@@ -2386,154 +2328,6 @@ function FrameshiftPanel({
   );
 }
 
-function CodonFrameView({
-  sequence,
-  sequenceState,
-  products,
-  shift,
-  view,
-  position,
-  fallbackStrand,
-  onShiftChange,
-}: {
-  sequence: string;
-  sequenceState: "loading" | "ready" | "unavailable";
-  products: ProductSet;
-  shift: -1 | 1;
-  view: ViewWindow;
-  position: number;
-  fallbackStrand: "+" | "-";
-  onShiftChange: (shift: -1 | 1) => void;
-}) {
-  const scrollerRef = useRef<HTMLDivElement>(null);
-  const rows = useMemo(
-    () => buildCodonFrameRows(sequence, products, shift, position, fallbackStrand, view),
-    [sequence, products, shift, position, fallbackStrand, view.start, view.end]
-  );
-  const strand = products.ready ? products.strand : fallbackStrand;
-  const site = products.ready ? products.slip0 + 1 : position;
-  const incompleteRelevantFrames = rows.filter(
-    (row) => (row.key === "zero" || row.selected) && !row.siteCodonComplete
-  );
-
-  useEffect(() => {
-    const scroller = scrollerRef.current;
-    if (!scroller || rows.length === 0) return;
-
-    const selectedSite = scroller.querySelector<HTMLElement>(".selected-codon-frame .codon-site")
-      ?? scroller.querySelector<HTMLElement>(".codon-site");
-    if (selectedSite) {
-      const scrollerRect = scroller.getBoundingClientRect();
-      const siteRect = selectedSite.getBoundingClientRect();
-      scroller.scrollLeft = Math.max(
-        0,
-        scroller.scrollLeft + siteRect.left - scrollerRect.left + siteRect.width / 2 - scroller.clientWidth / 2
-      );
-      return;
-    }
-
-    const viewWidth = Math.max(1, view.end - view.start);
-    const siteRatio = strand === "+"
-      ? (site - view.start) / viewWidth
-      : (view.end - site) / viewWidth;
-    scroller.scrollLeft = clamp(siteRatio, 0, 1) * Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-  }, [rows, site, strand, view.start, view.end]);
-
-  if (!sequence || rows.length === 0) {
-    const message = sequenceState === "loading"
-      ? "Loading the nucleotide sequence..."
-      : sequence
-        ? "No complete codons are available in this sequence window."
-        : "The nucleotide sequence is unavailable for this job.";
-    return (
-      <div className="codon-view" aria-label="DNA, RNA, and protein codon view" aria-live="polite">
-        <div className="codon-view-header">
-          <div>
-            <h3>Codon View</h3>
-            <p>{message}</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="codon-view" aria-label="Zoomed DNA, RNA, and protein translation around selected site">
-      <div className="codon-view-header">
-        <div>
-          <h3>Codon View</h3>
-          <p>Each codon column shows DNA, RNA, then translated protein.</p>
-          {!products.ready ? <p className="codon-view-note">No upstream ORF was found; showing sequence-relative frames.</p> : null}
-          {incompleteRelevantFrames.length > 0 ? (
-            <p className="codon-view-note">
-              The selected position is in an incomplete terminal codon for {incompleteRelevantFrames.map((row) => row.label).join(" and ")}; only complete codons are translated.
-            </p>
-          ) : null}
-        </div>
-        <span>
-          view {view.start.toLocaleString()}-{view.end.toLocaleString()} · {strand} strand, site {site.toLocaleString()}
-        </span>
-      </div>
-      <div ref={scrollerRef} className="codon-frame-scroller">
-        <div className="codon-frame-list">
-          {rows.map((row) => {
-            const selectable = row.shift === -1 || row.shift === 1;
-            return (
-              <div
-                key={row.key}
-                className={[
-                  "codon-frame-row",
-                  selectable ? "selectable-codon-frame" : "",
-                  row.selected ? "selected-codon-frame" : "",
-                ].filter(Boolean).join(" ")}
-                role={selectable ? "button" : undefined}
-                tabIndex={selectable ? 0 : undefined}
-                aria-pressed={selectable ? row.selected : undefined}
-                onClick={selectable ? () => onShiftChange(row.shift as -1 | 1) : undefined}
-                onKeyDown={selectable ? (event) => {
-                  if (event.key !== "Enter" && event.key !== " ") return;
-                  event.preventDefault();
-                  onShiftChange(row.shift as -1 | 1);
-                } : undefined}
-              >
-                <div className="codon-frame-label">
-                  <strong>{row.label}</strong>
-                  <span>{row.detail}</span>
-                </div>
-                <div className="codon-row-body">
-                  <div className="codon-ruler" aria-hidden="true">
-                    <span>{row.startLabel}</span>
-                    <span>{row.endLabel}</span>
-                  </div>
-                  <div className="codon-strip">
-                    {row.cells.map((cell) => (
-                      <div
-                        key={cell.key}
-                        className={[
-                          "codon-cell",
-                          cell.isSite ? "codon-site" : "",
-                          cell.isTranslationStart ? "codon-translation-start" : "",
-                          cell.isStop ? "codon-stop" : "",
-                        ].filter(Boolean).join(" ")}
-                        title={`${cell.coordLabel}: DNA ${cell.dna}, RNA ${cell.rna}, amino acid ${cell.aa}`}
-                      >
-                        <span className="codon-coord">{cell.relativeLabel}</span>
-                        <span className="codon-dna">{cell.dna}</span>
-                        <span className="codon-rna">{cell.rna}</span>
-                        <span className="codon-aa">{cell.aa}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function ZoomedCodonTrack({
   rows,
   view,
@@ -2545,9 +2339,6 @@ function ZoomedCodonTrack({
   trackRight: number;
   productsReady: boolean;
 }) {
-  const ntWidth = (trackRight - TRACK_LEFT) / Math.max(1, view.end - view.start + 1);
-  const cellWidth = clamp(ntWidth * 3 - 2, 11, 56);
-  const compact = cellWidth < 24;
   const rowY = (row: CodonFrameRow) => row.shift === -1
     ? PRODUCT_ROW_MINUS_AXIS_Y
     : row.shift === 1
@@ -2564,31 +2355,29 @@ function ZoomedCodonTrack({
       role="group"
       aria-label="Zoomed DNA and protein codons inside frameshift tracks"
     >
-      <title>Zoomed DNA and translated protein codons aligned with the frameshift tracks</title>
-      <text x={trackRight - 4} y={PRODUCTS_BADGE_TEXT_Y} textAnchor="end" className="zoomed-codon-caption">
-        {caption}
-      </text>
+      <title>{caption}</title>
       {rows.map((row) => (
         <g key={row.key} className={row.selected ? "zoomed-codon-row selected" : "zoomed-codon-row"}>
-          <title>{row.label}: {row.detail}</title>
+          <title>{`${row.label}: ${row.detail}`}</title>
           {row.cells
             .filter((cell) => cell.genomicStart1 >= view.start && cell.genomicEnd1 <= view.end)
             .map((cell) => {
               const center1 = (cell.genomicStart1 + cell.genomicEnd1) / 2;
               const x = positionToX(center1, view, trackRight);
+              const bounds = projectTrackInterval(cell.genomicStart1, cell.genomicEnd1, view, trackRight);
+              const fontSize = codonFontSize(bounds.width);
               const classes = [
                 "zoomed-codon-cell",
-                compact ? "compact" : "",
                 cell.isSite ? "site" : "",
                 cell.isTranslationStart ? "start" : "",
                 cell.isStop ? "stop" : "",
               ].filter(Boolean).join(" ");
               return (
                 <g key={cell.key} className={classes}>
-                  <title>{cell.coordLabel}: DNA {cell.dna}, RNA {cell.rna}, amino acid {cell.aa}</title>
-                  <rect x={x - cellWidth / 2} y={rowY(row) - 11} width={cellWidth} height="22" rx="2" />
-                  <text x={x} y={rowY(row) - 2} textAnchor="middle" className="zoomed-codon-dna">{cell.dna}</text>
-                  <text x={x} y={rowY(row) + 8} textAnchor="middle" className="zoomed-codon-aa">{cell.aa}</text>
+                  <title>{`${cell.coordLabel}: DNA ${cell.dna}, RNA ${cell.rna}, amino acid ${cell.aa}`}</title>
+                  <rect x={bounds.x} y={rowY(row) - PRODUCT_ROW_HEIGHT / 2} width={bounds.width} height={PRODUCT_ROW_HEIGHT} rx="2" />
+                  <text x={x} y={rowY(row) - CODON_LINE_HEIGHT / 2} textAnchor="middle" dominantBaseline="central" style={{ fontSize }} className="zoomed-codon-dna">{cell.dna}</text>
+                  <text x={x} y={rowY(row) + CODON_LINE_HEIGHT / 2} textAnchor="middle" dominantBaseline="central" style={{ fontSize }} className="zoomed-codon-aa">{cell.aa}</text>
                 </g>
               );
             })}
@@ -2615,9 +2404,8 @@ function ProductRows({
     const start1 = start0 + 1;
     const end1 = Math.max(start1, end0);
     if (end1 < view.start || start1 > view.end) return null;
-    const x1 = clamp(positionToX(start1, view, trackRight), TRACK_LEFT, trackRight);
-    const x2 = clamp(positionToX(end1, view, trackRight), TRACK_LEFT, trackRight);
-    return <rect key={key} x={Math.min(x1, x2)} y={y} width={Math.max(2, Math.abs(x2 - x1))} height="18" rx={rx} className={className} />;
+    const bounds = projectTrackInterval(start1, end1, view, trackRight);
+    return <rect key={key} x={bounds.x} y={y} width={bounds.width} height={PRODUCT_ROW_HEIGHT} rx={rx} className={className} />;
   };
 
   const slipX = products.ready ? positionToX(products.slip0 + 1, view, trackRight) : null;
@@ -2904,12 +2692,21 @@ async function copyTextToClipboard(text: string) {
 }
 
 function DownloadPanel({ downloads }: { downloads: Record<string, string> }) {
+  const labels: Record<string, string> = {
+    csv: "Candidates (CSV)",
+    h5: "Probability tracks (HDF5)",
+    bundle: "Job files (ZIP)",
+    annotation_gff: "Annotation (GFF)",
+    annotation_log: "Annotation log",
+    six_frame: "Six-frame translations (FASTA)",
+  };
   return (
     <section className="panel-block">
       <h2>Downloads</h2>
+      <p className="score-explanation">Files keep the format used when the job ran. <Link href="/help">See the format guide</Link>.</p>
       <div className="download-grid">
         {Object.entries(downloads).map(([key, value]) => (
-          <a key={key} href={apiUrl(value)}>{key.replaceAll("_", " ")}</a>
+          <a key={key} href={apiUrl(value)}>{labels[key] ?? key.replaceAll("_", " ")}</a>
         ))}
       </div>
     </section>
@@ -2919,7 +2716,14 @@ function DownloadPanel({ downloads }: { downloads: Record<string, string> }) {
 async function fetchProbabilityTracks(url: string, fallbackLength: number): Promise<TrackBundle> {
   const response = await fetch(apiUrl(url));
   if (!response.ok) throw new Error("Per-nucleotide probability tracks are unavailable.");
-  const length = Number(response.headers.get("X-Track-Length")) || fallbackLength;
+  const lengthHeader = response.headers.get("X-Track-Length");
+  const length = lengthHeader === null ? fallbackLength : Number(lengthHeader);
+  const order = response.headers.get("X-Track-Order");
+  const dtype = response.headers.get("X-Track-Dtype");
+  if (length !== fallbackLength || (order !== null && order !== "no_prf,minus1_prf,plus1_prf") ||
+      (dtype !== null && dtype !== "float32-little-endian")) {
+    throw new Error("The probability-track metadata do not match this record.");
+  }
   return splitTracks(await response.arrayBuffer(), length);
 }
 
@@ -2968,14 +2772,14 @@ function downsampleWindow(values: Float32Array, start: number, end: number, maxP
   const points: Array<{ index: number; value: number }> = [];
   for (let binStart = safeStart; binStart < safeEnd; binStart += bin) {
     let bestIndex = binStart;
-    let bestValue = values[binStart] ?? 0;
+    let bestValue = Number.NEGATIVE_INFINITY;
     for (let i = binStart; i < Math.min(safeEnd, binStart + bin); i += 1) {
-      if (values[i] > bestValue) {
+      if (Number.isFinite(values[i]) && values[i] > bestValue) {
         bestValue = values[i];
         bestIndex = i;
       }
     }
-    points.push({ index: bestIndex, value: bestValue });
+    points.push({ index: bestIndex, value: Number.isFinite(bestValue) ? bestValue : Number.NaN });
   }
   return points;
 }
@@ -2983,6 +2787,7 @@ function downsampleWindow(values: Float32Array, start: number, end: number, maxP
 function probabilityBarsPath(points: Array<{ index: number; value: number }>, view: ViewWindow, baseline: number, height: number, trackRight = TRACK_RIGHT) {
   if (!points.length) return "";
   return points
+    .filter((point) => Number.isFinite(point.value))
     .map((point) => {
       const x = positionToX(point.index + 1, view, trackRight);
       const y = baseline - safeProbability(point.value) * height;
@@ -2995,40 +2800,11 @@ function probabilityBarStrokeWidth(pointCount: number, trackRight = TRACK_RIGHT)
   return clamp(((trackRight - TRACK_LEFT) / Math.max(1, pointCount)) * 0.82, 1, 8);
 }
 
-function probabilityLinePath(
-  values: Float32Array,
-  plotLeft: number,
-  plotTop: number,
-  plotWidth: number,
-  plotHeight: number,
-  start0: number,
-  end0: number,
-  maxPoints = 900
-) {
-  const safeStart0 = clamp(start0, 0, values.length);
-  const safeEnd0 = clamp(end0, safeStart0, values.length);
-  const windowLength = safeEnd0 - safeStart0;
-  const points = downsampleWindow(values, safeStart0, safeEnd0, maxPoints);
-  if (!points.length) return "";
-  return points
-    .map((point, index) => {
-      const x = plotLeft + ((point.index - safeStart0) / Math.max(1, windowLength - 1)) * plotWidth;
-      const y = plotTop + plotHeight - safeProbability(point.value) * plotHeight;
-      return `${index === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`;
-    })
-    .join(" ");
-}
 
 function safeProbability(value: number | undefined) {
   return Number.isFinite(value) ? clamp(value ?? 0, 0, 1) : 0;
 }
 
-function probabilityAtPeak(tracks: TrackBundle, peak: Peak) {
-  const index0 = clamp(peak.pos - 1, 0, tracks.length - 1);
-  if (peak.type === -1) return safeProbability(tracks.minus1[index0]);
-  if (peak.type === 1) return safeProbability(tracks.plus1[index0]);
-  return null;
-}
 
 function computeFrameshiftProducts(
   sequence: string,
@@ -3489,7 +3265,7 @@ function clamp(value: number, min: number, max: number) {
 }
 
 function clampView(view: ViewWindow, length: number): ViewWindow {
-  const width = clamp(view.end - view.start + 1, MIN_ZOOM_WINDOW_NT, length);
+  const width = clamp(view.end - view.start + 1, 1, length);
   let start = Math.round(view.start);
   let end = start + width - 1;
   if (start < 1) {
@@ -3503,17 +3279,18 @@ function clampView(view: ViewWindow, length: number): ViewWindow {
   return { start, end };
 }
 
-function zoomView(view: ViewWindow, length: number, scale: number, focusPosition?: number) {
+function zoomView(view: ViewWindow, length: number, scale: number, focusPosition?: number, minimumWidth = MIN_ZOOM_WINDOW_NT) {
   const width = view.end - view.start + 1;
   const center = focusPosition === undefined
-    ? view.start + width / 2
+    ? (view.start + view.end) / 2
     : clamp(focusPosition, 1, length);
-  const nextWidth = clamp(Math.round(width * scale), MIN_ZOOM_WINDOW_NT, length);
-  return clampView({ start: Math.round(center - nextWidth / 2), end: Math.round(center + nextWidth / 2) }, length);
+  const nextWidth = clamp(Math.round(width * scale), minimumWidth, length);
+  const start = Math.round(center - (nextWidth - 1) / 2);
+  return clampView({ start, end: start + nextWidth - 1 }, length);
 }
 
 function centerViewOnPosition(position: number, view: ViewWindow, length: number) {
-  const width = clamp(view.end - view.start + 1, MIN_ZOOM_WINDOW_NT, length);
+  const width = clamp(view.end - view.start + 1, 1, length);
   const start = Math.round(position - width / 2);
   return clampView({ start, end: start + width - 1 }, length);
 }
@@ -3521,7 +3298,7 @@ function centerViewOnPosition(position: number, view: ViewWindow, length: number
 function viewFromMinimapX(x: number, viewWidth: number, length: number, trackRight = TRACK_RIGHT) {
   const ratio = clamp((x - TRACK_LEFT) / Math.max(1, trackRight - TRACK_LEFT), 0, 1);
   const center = 1 + ratio * Math.max(1, length - 1);
-  const width = clamp(viewWidth, MIN_ZOOM_WINDOW_NT, length);
+  const width = clamp(viewWidth, 1, length);
   const start = Math.round(center - width / 2);
   return clampView({ start, end: start + width - 1 }, length);
 }
@@ -3556,9 +3333,8 @@ function mergeVisibleOrfs(
     .map((orf) => displayOrfSpan(orf, stops, frame))
     .filter((orf) => orf.end >= orf.start && orf.end >= view.start && orf.start <= view.end)
     .map((orf) => {
-      const x1 = clamp(spanStartToX(orf.start, view, trackRight), TRACK_LEFT, trackRight);
-      const x2 = clamp(spanEndToX(orf.end, view, trackRight), TRACK_LEFT, trackRight);
-      return { x1: Math.min(x1, x2), x2: Math.max(x1, x2) };
+      const bounds = projectTrackInterval(orf.start, orf.end, view, trackRight);
+      return { x1: bounds.x, x2: bounds.x + bounds.width };
     })
     .sort((a, b) => a.x1 - b.x1);
   const merged: Array<{ x: number; width: number }> = [];
@@ -3568,7 +3344,7 @@ function mergeVisibleOrfs(
     if (last && segment.x1 <= last.x + last.width + 0.75) {
       last.width = Math.max(last.width, segment.x2 - last.x);
     } else {
-      merged.push({ x: segment.x1, width: Math.max(1, segment.x2 - segment.x1) });
+      merged.push({ x: segment.x1, width: segment.x2 - segment.x1 });
     }
   }
 
@@ -3668,6 +3444,24 @@ function spanStartToX(position: number, view: ViewWindow, trackRight = TRACK_RIG
 
 function spanEndToX(position: number, view: ViewWindow, trackRight = TRACK_RIGHT) {
   return positionToX(position + 0.5, view, trackRight);
+}
+
+// Points are 1-based centers; inclusive intervals extend half a unit beyond
+// their endpoint centers. Every interval renderer and hit test shares these
+// projected, clipped bounds instead of sizing blocks independently in pixels.
+function projectTrackInterval(start: number, end: number, view: ViewWindow, trackRight = TRACK_RIGHT) {
+  const x = clamp(spanStartToX(start, view, trackRight), TRACK_LEFT, trackRight);
+  const right = clamp(spanEndToX(end, view, trackRight), TRACK_LEFT, trackRight);
+  return { x, width: Math.max(0, right - x) };
+}
+
+function codonLabelCapacity(trackWidth: number) {
+  return Math.max(1, Math.floor(3 * Math.max(0, trackWidth) / CODON_LABEL_MIN_WIDTH) + 1);
+}
+
+function codonFontSize(cellWidth: number) {
+  const available = (cellWidth - 2 * CODON_TEXT_PADDING_PX) / (3 * CODON_CHARACTER_WIDTH_EM);
+  return clamp(Math.floor(available), CODON_FONT_MIN_PX, CODON_FONT_MAX_PX);
 }
 
 function stopBoundaryToX(stop: number, frame: string, view: ViewWindow, trackRight = TRACK_RIGHT) {
@@ -3785,7 +3579,6 @@ function featureTooltipContent(feature: AnnotationFeature, position: number, seq
 
 function productTooltipContent(
   products: ProductSet,
-  selectedShift: -1 | 1,
   x: number,
   y: number,
   position: number,
@@ -3887,11 +3680,8 @@ function productSegmentHit(
   const start1 = start0 + 1;
   const end1 = Math.max(start1, end0);
   if (end1 < view.start || start1 > view.end) return null;
-  const x1 = clamp(positionToX(start1, view, trackRight), TRACK_LEFT, trackRight);
-  const x2 = clamp(positionToX(end1, view, trackRight), TRACK_LEFT, trackRight);
-  const left = Math.min(x1, x2);
-  const right = Math.max(x1, x2);
-  if (x < left || x > right || y < rowY || y > rowY + PRODUCT_ROW_HEIGHT) return null;
+  const bounds = projectTrackInterval(start1, end1, view, trackRight);
+  if (x < bounds.x || x > bounds.x + bounds.width || y < rowY || y > rowY + PRODUCT_ROW_HEIGHT) return null;
   return { start1, end1 };
 }
 
@@ -3915,9 +3705,8 @@ function sixFrameTooltipContent(
       .map((orf) => ({ orf, span: displayOrfSpan(orf, frameData.stops, frame) }))
       .filter(({ span }) => span.end >= span.start && span.end >= view.start && span.start <= view.end)
       .find(({ span }) => {
-        const x1 = clamp(spanStartToX(span.start, view, trackRight), TRACK_LEFT, trackRight);
-        const x2 = clamp(spanEndToX(span.end, view, trackRight), TRACK_LEFT, trackRight);
-        return x >= Math.min(x1, x2) && x <= Math.max(x1, x2);
+        const bounds = projectTrackInterval(span.start, span.end, view, trackRight);
+        return x >= bounds.x && x <= bounds.x + bounds.width;
       });
     if (!hitOrf) return null;
 
@@ -3946,19 +3735,6 @@ function tooltipDimensions(lines: string[], svgWidth: number) {
   );
   const height = TOOLTIP_PADDING_Y * 2 + lines.length * TOOLTIP_LINE_HEIGHT;
   return { width, height };
-}
-
-function splitTooltipFeature(feature: string | null) {
-  if (!feature) return ["", ""];
-
-  const cleaned = feature.replace(/\s+/g, " ").trim();
-  const match = cleaned.match(/^(.*)\s+\(([^()]*)\)$/);
-  if (!match) return [cleaned, ""];
-
-  return [
-    match[1],
-    match[2],
-  ];
 }
 
 function isStop(codon: string) {
@@ -4114,15 +3890,14 @@ function buildVisibleFeatures(features: AnnotationFeature[], accessionId: string
     .map((feature) => {
       const displayStart = featureDisplayStart(feature);
       const displayEnd = featureDisplayEnd(feature);
-      const x1 = clamp(positionToX(displayStart, view, trackRight), TRACK_LEFT, trackRight);
-      const x2 = clamp(positionToX(displayEnd, view, trackRight), TRACK_LEFT, trackRight);
+      const bounds = projectTrackInterval(displayStart, displayEnd, view, trackRight);
       return {
         ...feature,
         row: feature.strand === "-" ? "-" as const : "+" as const,
         frame: featureFrame(feature),
         lane: 0,
-        x: Math.min(x1, x2),
-        width: Math.max(1, Math.abs(x2 - x1)),
+        x: bounds.x,
+        width: bounds.width,
         clippedStart: displayStart < view.start,
         clippedEnd: displayEnd > view.end,
       };
@@ -4186,14 +3961,13 @@ function splitVisibleFeatureSegments(
 }
 
 function projectFeatureSegment(start: number, end: number, lane: number, view: ViewWindow, trackRight = TRACK_RIGHT): VisibleFeatureSegment {
-  const x1 = clamp(positionToX(start, view, trackRight), TRACK_LEFT, trackRight);
-  const x2 = clamp(positionToX(end, view, trackRight), TRACK_LEFT, trackRight);
+  const bounds = projectTrackInterval(start, end, view, trackRight);
   return {
     start,
     end,
     lane,
-    x: Math.min(x1, x2),
-    width: Math.max(1, Math.abs(x2 - x1)),
+    x: bounds.x,
+    width: bounds.width,
   };
 }
 
@@ -4392,38 +4166,88 @@ function fitFeatureLabelToWidth(label: string, availableWidth: number) {
   return cleaned.length > maxLength ? `${cleaned.slice(0, Math.max(1, maxLength - 3))}...` : cleaned;
 }
 
+function sequenceScorePresentation(record: RecordResult) {
+  if (record.sequence_prob_kind === "max_per_position_prf") {
+    return { label: MAX_SITE_SCORE_LABEL, description: MAX_SITE_SCORE_DESCRIPTION, isProbability: true };
+  }
+  if (record.sequence_prob_kind === "legacy_sequence_probability") {
+    return {
+      label: "Legacy sequence probability",
+      description: "Separately calibrated whole-sequence probability from the legacy output contract.",
+      isProbability: true,
+    };
+  }
+  return {
+    label: "Stored score (meaning unspecified)",
+    description: "This saved response has no recognized score meaning. Do not interpret its stored score as a per-position maximum or a calibrated whole-sequence probability.",
+    isProbability: false,
+  };
+}
+
 function labelType(type: Peak["type"]) {
   if (type === -1) return "-1";
   if (type === 1) return "+1";
-  return "0";
+  return type === 0 ? "0" : "unknown";
 }
 
-function peakClassProbability(peak: Peak): number | null | undefined {
-  if (peak.type === -1) return peak.minus1_PRF_prob;
-  if (peak.type === 1) return peak.plus1_PRF_prob;
-  return peak.no_PRF_prob;
+function peakClassProbability(peak: Peak): number | null {
+  if (peak.type === -1) return peak.minus1_PRF_prob ?? null;
+  if (peak.type === 1) return peak.plus1_PRF_prob ?? null;
+  return peak.type === 0 ? peak.no_PRF_prob ?? null : null;
+}
+
+function peakProbabilityValues(peak: Peak, tracks: TrackBundle | null): ClassProbabilityValues {
+  const loaded = classProbabilityValuesAtPosition(tracks, peak.pos);
+  if (loaded) return loaded;
+  const noPrf = finiteNumber(peak.no_PRF_prob);
+  const minus1 = finiteNumber(peak.minus1_PRF_prob);
+  const plus1 = finiteNumber(peak.plus1_PRF_prob);
+  return { noPrf, minus1, plus1, anyPrf: minus1 === null || plus1 === null ? null : minus1 + plus1 };
 }
 
 function peakPredictionSummary(peak: Peak) {
+  if (peak.type !== -1 && peak.type !== 0 && peak.type !== 1) return "class unspecified";
   if (peak.source === "gff_ribosomal_slippage") {
-    return `annotated shift ${labelType(peak.type)}`;
+    return peak.type === 0 ? "annotated no PRF" : `annotated shift ${labelType(peak.type)}`;
   }
-
   const call = peak.type === 0 ? "no PRF" : `shift ${labelType(peak.type)}`;
   const probability = peakClassProbability(peak);
-  if (probability !== undefined) {
-    const probabilityLabel = peak.type === 0 ? "P(0)" : `P(${labelType(peak.type)} PRF)`;
-    return `${call} / ${probabilityLabel} ${formatPercent(probability)}`;
-  }
-  return `${call} / P(any PRF) ${formatPercent(peak.prob)}`;
+  const probabilityLabel = peak.type === 0 ? "P(0)" : `P(${labelType(peak.type)} PRF)`;
+  return `${call} / ${probabilityLabel} ${formatPercent(probability)}`;
 }
 
 function isValidPeak(peak: Peak) {
-  return Number.isFinite(peak.pos) && peak.pos >= 1;
+  return Number.isSafeInteger(peak.pos) && peak.pos >= 1;
 }
 
-function isPrfCall(peak: Peak) {
-  return peak.type === -1 || peak.type === 1;
+function validPeaksForRecord(record: RecordResult) {
+  return (record.top_peaks ?? []).filter((peak) => isValidPeak(peak) && peak.pos <= record.length);
+}
+
+function candidateOrderPresentation(peaks: Peak[]) {
+  if (peaks.length > 0 && peaks.every((peak) => peak.source === "gff_ribosomal_slippage")) {
+    return {
+      heading: "Annotation-supplied candidates",
+      firstLabel: "First annotation call",
+      description: "Calls and their coordinate order come from the annotation. Model probabilities do not determine these calls or their order.",
+    };
+  }
+  if (peaks.length > 0 && peaks.every((peak) => peak.source === "model")) {
+    return {
+      heading: "Ranked model candidates",
+      firstLabel: "Top ranked candidate",
+      description: "Model candidates are ranked by P(-1) + P(+1). The model class is the largest of P(0), P(-1), and P(+1).",
+    };
+  }
+  return {
+    heading: "Returned candidates",
+    firstLabel: "First returned candidate",
+    description: "Candidates are shown in the returned order. A model ranking is not established for every candidate; see Call source in View.",
+  };
+}
+
+function allCandidatesAreNoPrf(peaks: Peak[]) {
+  return peaks.length > 0 && peaks.every((peak) => peak.type === 0);
 }
 
 function frameshiftShiftLabel(shift: -1 | 1) {
@@ -4431,22 +4255,31 @@ function frameshiftShiftLabel(shift: -1 | 1) {
 }
 
 function peakSourceLabel(peak: Peak) {
-  if (peak.source === "gff_ribosomal_slippage") return "annotated PRF site";
+  if (peak.type !== -1 && peak.type !== 0 && peak.type !== 1) return "candidate (class unspecified)";
+  if (peak.source === "gff_ribosomal_slippage") return peak.type === 0 ? "annotated no-PRF candidate" : "annotated PRF site";
+  if (peak.source !== "model") return "returned candidate (source unspecified)";
   return peak.type === 0 ? "ranked no-PRF candidate" : "predicted PRF site";
 }
 
-function formatProb(value: number | null) {
-  return value === null ? "n/a" : value.toFixed(3);
+function finiteNumber(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-function formatPercent(value: number | null) {
-  return value === null ? "n/a" : `${(value * 100).toFixed(1)}%`;
+function formatProb(value: number | null | undefined) {
+  const number = finiteNumber(value);
+  return number === null ? "n/a" : number.toFixed(3);
 }
 
-function formatProbRaw(value: number | null) {
-  return value === null ? "n/a" : value.toFixed(6);
+function formatPercent(value: number | null | undefined) {
+  const number = finiteNumber(value);
+  return number === null ? "n/a" : `${(number * 100).toFixed(1)}%`;
 }
 
-function formatProbabilityDetail(value: number | null) {
-  return value === null ? "n/a" : `${formatPercent(value)} (${formatProbRaw(value)})`;
+function formatProbRaw(value: number | null | undefined) {
+  const number = finiteNumber(value);
+  return number === null ? "n/a" : number.toFixed(6);
+}
+
+function formatProbabilityDetail(value: number | null | undefined) {
+  return finiteNumber(value) === null ? "n/a" : `${formatPercent(value)} (${formatProbRaw(value)})`;
 }

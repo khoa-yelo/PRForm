@@ -10,3 +10,5 @@ numpy
 biopython
 pydantic
 prform==0.2.1
+# Match the version used to serialize the bundled PRForm calibrator.
+scikit-learn==1.8.0

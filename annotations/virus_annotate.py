@@ -64,20 +64,9 @@ def run_prokka(args):
     print(f"Running Prokka:\n  {' '.join(cmd)}\n")
     result = subprocess.run(cmd)
     if result.returncode != 0:
-        if args.noanno or args.strict_annotation:
-            sys.exit(f"Prokka exited with code {result.returncode}")
-
-        print(
-            "\nProkka full annotation failed; retrying with --noanno "
-            "to produce CDS coordinates without similarity products.\n"
-        )
-        if out_dir.exists():
-            shutil.rmtree(out_dir)
-        retry_cmd = cmd[:-1] + ["--noanno", cmd[-1]]
-        print(f"Running Prokka fallback:\n  {' '.join(retry_cmd)}\n")
-        retry = subprocess.run(retry_cmd)
-        if retry.returncode != 0:
-            sys.exit(f"Prokka exited with code {result.returncode}; fallback exited with code {retry.returncode}")
+        # Preserve this attempt's diagnostics and report the failure. A request
+        # for annotation must never be silently retried with --noanno.
+        sys.exit(f"Prokka exited with code {result.returncode}")
 
     print(f"\nProkka finished.  Results in: {out_dir}/")
 

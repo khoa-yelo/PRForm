@@ -3,7 +3,6 @@ from __future__ import annotations
 import csv
 import tempfile
 import unittest
-from importlib.resources import files
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -70,11 +69,29 @@ def _published_both_strands_record() -> dict:
 
 
 class PublishedPackageCompatibilityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Resource loading is exercised only against temporary synthetic files.
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        root = Path(temporary_directory.name)
+        example_dir = root / "examples" / "no_PRF"
+        example_dir.mkdir(parents=True)
+        self.synthetic_fasta = ">synthetic_example\nACGTACGTACGT\n"
+        (example_dir / "nanovirus.fasta").write_text(self.synthetic_fasta, encoding="utf-8")
+        (example_dir / "synthetic.gff").write_text(
+            "##gff-version 3\n"
+            "synthetic_example\tmock\tCDS\t1\t6\t.\t+\t0\tID=one;product=synthetic protein one\n"
+            "synthetic_example\tmock\tCDS\t7\t12\t.\t+\t0\tID=two;product=synthetic protein two\n",
+            encoding="utf-8",
+        )
+        for target in ("prform_web.examples.files", "prform_web.main.files"):
+            resource_patch = patch(target, return_value=root)
+            resource_patch.start()
+            self.addCleanup(resource_patch.stop)
+
     def test_public_web_examples_load_the_packaged_fastas(self) -> None:
         expected_examples = {
-            "influenza-plus1": "MH500918.1",
-            "khosta-minus1": "MZ190138.1",
-            "nanovirus-no-prf": "NC_",
+            "nanovirus-no-prf": "synthetic_example",
         }
 
         for example_id, accession_prefix in expected_examples.items():
@@ -89,28 +106,17 @@ class PublishedPackageCompatibilityTests(unittest.TestCase):
         self.assertIsNone(_load_web_example("not-an-example"))
 
     def test_exact_bundled_fasta_match_gets_curated_named_annotation(self) -> None:
-        fasta_text = (
-            files("prform._data")
-            .joinpath("examples", "minus1_PRF", "coronavirus_khosta2.fasta")
-            .read_text(encoding="utf-8")
-        )
-
-        bundled_annotation = _find_bundled_annotation_for_records(parse_fasta_text(fasta_text))
+        bundled_annotation = _find_bundled_annotation_for_records(parse_fasta_text(self.synthetic_fasta))
 
         self.assertIsNotNone(bundled_annotation)
         annotation_name, annotation_text = bundled_annotation
-        self.assertEqual(annotation_name, "GCA_031253115.1_ASM3125311v1_genomic.gff")
-        self.assertIn("product=spike glycoprotein", annotation_text)
-        self.assertIn("product=nucleocapsid protein", annotation_text)
+        self.assertEqual(annotation_name, "synthetic.gff")
+        self.assertIn("product=synthetic protein one", annotation_text)
+        self.assertIn("product=synthetic protein two", annotation_text)
         self.assertNotIn("product=unannotated protein", annotation_text)
 
     def test_bundled_annotation_rejects_reused_accession_with_altered_sequence(self) -> None:
-        fasta_text = (
-            files("prform._data")
-            .joinpath("examples", "minus1_PRF", "coronavirus_khosta2.fasta")
-            .read_text(encoding="utf-8")
-        )
-        bundled_record = parse_fasta_text(fasta_text)[0]
+        bundled_record = parse_fasta_text(self.synthetic_fasta)[0]
         replacement = "A" if bundled_record.sequence[0].upper() != "A" else "C"
         altered_record = FastaRecord(
             accession_id=bundled_record.accession_id,

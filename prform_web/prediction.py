@@ -59,6 +59,7 @@ def normalize_prform_records(records: list[dict[str, Any]], *, top_k: int) -> li
             legacy_record["strand"] = _normalize_strand(record.get("strand"))
             legacy_record.setdefault("fwd", None)
             legacy_record.setdefault("rev", None)
+            legacy_record.setdefault("sequence_prob_kind", "legacy_sequence_probability")
             normalized.append(legacy_record)
         else:
             normalized.append(_adapt_pypi_record(record, top_k=top_k))
@@ -86,6 +87,8 @@ def _adapt_pypi_record(record: dict[str, Any], *, top_k: int) -> dict[str, Any]:
         "accession_id": str(record.get("accession_id", "")),
         "length": length,
         "strand": _normalize_strand(record.get("strand")),
+        "probability_strand": _normalize_strand(record.get("strand")),
+        "sequence_prob_kind": "max_per_position_prf",
         **payload,
         "fwd": _adapt_optional_pypi_view(record.get("fwd"), top_k=top_k, expected_length=length),
         "rev": _adapt_optional_pypi_view(record.get("rev"), top_k=top_k, expected_length=length),
@@ -155,12 +158,10 @@ def _adapt_pypi_peak(raw_peak: Any, minus1: np.ndarray, plus1: np.ndarray) -> di
 
     minus_prob = _float_or_nan(raw_peak.get("minus1_PRF_prob", minus1[pos - 1]))
     plus_prob = _float_or_nan(raw_peak.get("plus1_PRF_prob", plus1[pos - 1]))
-    try:
-        peak_type = int(raw_peak.get("type", 0))
-    except (TypeError, ValueError):
-        peak_type = 0
-    if peak_type not in {-1, 0, 1}:
-        peak_type = 0
+    raw_type = raw_peak.get("type")
+    if isinstance(raw_type, bool) or raw_type not in (-1, 0, 1):
+        raise ValueError("PRForm returned a candidate without a valid class (-1, 0, or 1).")
+    peak_type = int(raw_type)
 
     return {
         "pos": pos,
@@ -344,10 +345,20 @@ def build_results(records: list[dict[str, Any]], job_id: str) -> list[dict[str, 
     payload_records: list[dict[str, Any]] = []
     for record in records:
         accession = record["accession_id"]
+        score_kind = record.get("sequence_prob_kind", "unknown")
+        modern_scores = score_kind == "max_per_position_prf"
+        annotated = any(peak.get("source") == "gff_ribosomal_slippage" for peak in record["top"])
+        probability_strand = record.get("probability_strand")
+        selected_view = record.get("rev" if record.get("strand") == "-" else "fwd")
+        if isinstance(selected_view, dict) and record.get("cal_probs_3") is selected_view.get("cal_probs_3"):
+            probability_strand = _normalize_strand(record.get("strand"))
+        if annotated and not modern_scores:
+            score_kind = "unknown"
+        sequence_score = _maximum_prf_probability(record) if modern_scores else _safe_float(record.get("sequence_prob"))
         top_peaks = []
         for peak in record["top"]:
             position = int(peak["pos"])
-            if position < 1:
+            if position < 1 or position > int(record["length"]):
                 continue
             no_prf_prob, minus1_prf_prob, plus1_prf_prob = _class_probabilities_at_position(
                 record,
@@ -357,13 +368,16 @@ def build_results(records: list[dict[str, Any]], job_id: str) -> list[dict[str, 
                 {
                     "rank": len(top_peaks) + 1,
                     "pos": position,
-                    "prob": _safe_float(peak["prob"]),
+                    "prob": (
+                        _combined_probability(minus1_prf_prob, plus1_prf_prob)
+                        if modern_scores else _safe_float(peak.get("prob"))
+                    ),
                     "no_PRF_prob": no_prf_prob,
                     "minus1_PRF_prob": minus1_prf_prob,
                     "plus1_PRF_prob": plus1_prf_prob,
                     "type": int(peak["type"]),
-                    "flank_minus1": _safe_float(peak["flank_minus1"]),
-                    "flank_plus1": _safe_float(peak["flank_plus1"]),
+                    "flank_minus1": None if modern_scores else _safe_float(peak.get("flank_minus1")),
+                    "flank_plus1": None if modern_scores else _safe_float(peak.get("flank_plus1")),
                     "source": peak.get("source", "model"),
                 }
             )
@@ -372,7 +386,9 @@ def build_results(records: list[dict[str, Any]], job_id: str) -> list[dict[str, 
                 "accession_id": accession,
                 "length": int(record["length"]),
                 "strand": _normalize_strand(record.get("strand")),
-                "sequence_prob": _safe_float(record["sequence_prob"]),
+                "sequence_prob": sequence_score,
+                "sequence_prob_kind": score_kind,
+                "probability_strand": probability_strand if probability_strand in ("+", "-") else None,
                 "top_peaks": top_peaks,
                 "tracks_url": f"/api/jobs/{job_id}/records/{accession}/tracks",
                 "sequence_url": f"/api/jobs/{job_id}/records/{accession}/sequence",
@@ -383,6 +399,20 @@ def build_results(records: list[dict[str, Any]], job_id: str) -> list[dict[str, 
             }
         )
     return payload_records
+
+
+def _combined_probability(minus1: float | None, plus1: float | None) -> float | None:
+    return None if minus1 is None or plus1 is None else minus1 + plus1
+
+
+def _maximum_prf_probability(record: dict[str, Any]) -> float | None:
+    """Serialize the displayed tracks, excluding annotation compatibility sentinels."""
+    tracks = np.asarray(record.get("cal_probs_3", []), dtype=np.float32)
+    if tracks.ndim != 2 or tracks.shape[0] != 3:
+        return None
+    scores = tracks[1] + tracks[2]
+    finite_scores = scores[np.isfinite(scores)]
+    return float(np.max(finite_scores)) if finite_scores.size else None
 
 
 def _class_probabilities_at_position(
@@ -418,7 +448,7 @@ def read_track_bytes(h5_path: Path, accession_id: str) -> tuple[bytes, int]:
 
 
 def _safe_float(value: Any) -> float | None:
-    result = float(value)
+    result = _float_or_nan(value)
     if np.isnan(result) or np.isinf(result):
         return None
     return result

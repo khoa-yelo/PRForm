@@ -51,6 +51,16 @@ services:
       <<: *prform-env
       PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL}
       FRONTEND_ORIGINS: ${FRONTEND_ORIGINS}
+      WEB_TEST_DIR: /web_test
+    volumes:
+      - artifacts-data:/app/var/artifacts
+      - temp-data:/app/var/tmp
+      - type: bind
+        source: ${WEB_TEST_HOST_DIR:-../web_test}
+        target: /web_test
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "${API_PORT:-8000}:8000"
     healthcheck:

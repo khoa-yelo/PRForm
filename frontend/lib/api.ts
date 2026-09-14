@@ -32,14 +32,12 @@ export type JobStatus = {
 export type Peak = {
   rank: number;
   pos: number;
-  /** Backward-compatible P(any PRF) ranking score: P(-1) + P(+1). */
-  prob: number | null;
+  /** Combined per-position score in the current adapter; older annotation payloads may use a sentinel. */
+  prob?: number | null;
   no_PRF_prob?: number | null;
   minus1_PRF_prob?: number | null;
   plus1_PRF_prob?: number | null;
-  type: -1 | 0 | 1;
-  flank_minus1: number | null;
-  flank_plus1: number | null;
+  type?: -1 | 0 | 1 | null;
   source?: "model" | "gff_ribosomal_slippage" | string;
 };
 
@@ -47,7 +45,11 @@ export type RecordResult = {
   accession_id: string;
   length: number;
   strand?: "+" | "-";
-  sequence_prob: number | null;
+  /** Interpret only with sequence_prob_kind; an unmarked saved response is ambiguous. */
+  sequence_prob?: number | null;
+  sequence_prob_kind?: "max_per_position_prf" | "legacy_sequence_probability" | "unknown" | string;
+  /** Orientation of the model tracks; annotation calls can select a different strand. */
+  probability_strand?: "+" | "-" | null;
   top_peaks: Peak[];
   tracks_url: string;
   sequence_url: string;
@@ -57,11 +59,17 @@ export type RecordResult = {
   };
 };
 
+export type JobWarning = {
+  code: string;
+  message: string;
+};
+
 export type ResultsPayload = {
   job_id: string;
   options: JobOptions;
   records: RecordResult[];
   downloads: Record<string, string>;
+  warnings?: JobWarning[];
 };
 
 export function apiUrl(pathOrUrl: string): string {

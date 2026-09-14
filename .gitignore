@@ -6,7 +6,7 @@ viral_data_all/
 clustering_results/
 mmseqs_db*
 
-# Local downloaded copy of a bundled example annotation; the packaged copy remains tracked.
+# Local downloaded example annotation; runtime examples are supplied separately.
 /GCA_031253115.1_ASM3125311v1_genomic.gff/
 /GCA_031253115.1_ASM3125311v1_genomic.gff.gz
 
@@ -76,3 +76,7 @@ research/server/
 
 # local PyPI upload token - never commit
 .pypi_token
+
+# Local verification reports and the active local image override.
+/PRFORM_*_20??-??-??.md
+/docker-compose.output-format.local.yml

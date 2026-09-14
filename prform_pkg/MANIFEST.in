@@ -1,6 +1,0 @@
-include README.md
-include LICENSE
-include pyproject.toml
-recursive-include prform/_data *
-# Superseded artifacts kept in-repo for reproducibility, not shipped.
-prune prform/_data/legacy

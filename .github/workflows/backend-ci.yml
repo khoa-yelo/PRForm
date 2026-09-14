@@ -5,12 +5,13 @@ on:
     branches: [aws]
     paths:
       - "prform_web/**"
-      - "prform_pkg/**"
       - "annotations/**"
       - "tests/**"
       - "requirements-web.txt"
+      - "requirements-dev.txt"
       - "environment-web.yml"
       - "Dockerfile"
+      - ".dockerignore"
       - "docker-compose.aws.yml"
       - "scripts/**"
       - ".github/workflows/backend-ci.yml"
@@ -18,12 +19,13 @@ on:
     branches: [aws]
     paths:
       - "prform_web/**"
-      - "prform_pkg/**"
       - "annotations/**"
       - "tests/**"
       - "requirements-web.txt"
+      - "requirements-dev.txt"
       - "environment-web.yml"
       - "Dockerfile"
+      - ".dockerignore"
       - "docker-compose.aws.yml"
       - "scripts/**"
       - ".github/workflows/backend-ci.yml"
@@ -48,16 +50,16 @@ jobs:
           cache: pip
           cache-dependency-path: |
             requirements-web.txt
-            prform_pkg/pyproject.toml
+            requirements-dev.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements-web.txt
-          python -m pip install -e "prform_pkg[dev]"
+          python -m pip install -r requirements-dev.txt
+          python -m pip check
 
       - name: Run backend tests
-        run: python -m pytest tests prform_pkg/tests -q
+        run: python -m pytest tests -q
 
       # Prokka and its Conda dependencies make the production image large. These
       # directories contain unused tools on GitHub's disposable hosted runner.

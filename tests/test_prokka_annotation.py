@@ -92,7 +92,7 @@ class ProkkaAnnotationTests(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
             self.assertNotIn("--metagenome", run.call_args.args[0])
 
-    def test_header_only_normal_gff_uses_direct_prodigal_metagenome_fallback(self) -> None:
+    def test_header_only_normal_gff_is_not_replaced_with_coordinates(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             fasta_path = root / "input.fasta"
@@ -109,16 +109,13 @@ class ProkkaAnnotationTests(unittest.TestCase):
             ):
                 gff = run_prokka_annotation(fasta_path, output_dir, threads=2)
 
-            self.assertEqual(gff, output_dir / "metagenome" / "prokka.gff")
-            self.assertEqual(run.call_count, 2)
+            self.assertIsNone(gff)
+            self.assertEqual(run.call_count, 1)
             self.assertNotIn("--metagenome", run.call_args_list[0].args[0])
-            fallback_command = run.call_args_list[1].args[0]
-            self.assertEqual(fallback_command[0], "/opt/conda/bin/prodigal")
-            self.assertEqual(fallback_command[fallback_command.index("-p") + 1], "meta")
-            self.assertEqual(Path(fallback_command[fallback_command.index("-o") + 1]), output_dir / "metagenome" / "prokka.gff")
-            self.assertEqual(_gff_annotation_counts(gff), (1, 1))
+            self.assertFalse((output_dir / "metagenome").exists())
+            self.assertIn("no usable annotation", (output_dir / "prokka_error.txt").read_text(encoding="utf-8"))
 
-    def test_header_only_normal_gff_uses_patched_short_sequence_prokka_before_prodigal(self) -> None:
+    def test_header_only_normal_gff_can_use_existing_full_annotation_retry(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             fasta_path = root / "input.fasta"
@@ -159,7 +156,7 @@ class ProkkaAnnotationTests(unittest.TestCase):
             )
             self.assertNotIn("/opt/conda/bin/prodigal", compatibility_command)
 
-    def test_failed_short_sequence_prokka_compatibility_keeps_direct_prodigal_fallback(self) -> None:
+    def test_failed_full_annotation_retry_reports_failure_without_coordinate_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             fasta_path = root / "input.fasta"
@@ -184,15 +181,14 @@ class ProkkaAnnotationTests(unittest.TestCase):
             ):
                 gff = run_prokka_annotation(fasta_path, output_dir, threads=2)
 
-            self.assertEqual(gff, output_dir / "metagenome" / "prokka.gff")
-            self.assertEqual(run.call_count, 3)
+            self.assertIsNone(gff)
+            self.assertEqual(run.call_count, 2)
             self.assertIn("--metagenome", run.call_args_list[1].args[0])
-            direct_prodigal_command = run.call_args_list[2].args[0]
-            self.assertEqual(direct_prodigal_command[0], "/opt/conda/bin/prodigal")
-            self.assertEqual(direct_prodigal_command[direct_prodigal_command.index("-p") + 1], "meta")
             self.assertTrue((output_dir / "metagenome-prokka" / "prokka_compat_error.txt").exists())
+            self.assertTrue((output_dir / "prokka_output.txt").exists())
+            self.assertTrue((output_dir / "metagenome-prokka" / "prokka_output.txt").exists())
 
-    def test_header_only_normal_and_metagenome_outputs_are_not_published(self) -> None:
+    def test_empty_annotation_output_is_not_published(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             fasta_path = root / "input.fasta"
@@ -210,10 +206,10 @@ class ProkkaAnnotationTests(unittest.TestCase):
                 gff = run_prokka_annotation(fasta_path, output_dir, threads=2)
 
             self.assertIsNone(gff)
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 1)
             self.assertIn("without CDS features", (output_dir / "prokka_error.txt").read_text(encoding="utf-8"))
 
-    def test_header_only_normal_gff_reports_missing_prodigal_without_retry(self) -> None:
+    def test_header_only_normal_gff_reports_annotation_failure_without_retry(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             fasta_path = root / "input.fasta"
@@ -232,7 +228,7 @@ class ProkkaAnnotationTests(unittest.TestCase):
 
             self.assertIsNone(gff)
             self.assertEqual(run.call_count, 1)
-            self.assertIn("prodigal was not found", (output_dir / "prokka_error.txt").read_text(encoding="utf-8"))
+            self.assertIn("no usable annotation", (output_dir / "prokka_error.txt").read_text(encoding="utf-8"))
 
     def test_gff_rows_after_fasta_are_not_counted_as_annotation_features(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

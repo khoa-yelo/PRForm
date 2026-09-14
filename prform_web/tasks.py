@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import json
 import shutil
+import traceback
 import zipfile
 from pathlib import Path
 
@@ -19,6 +20,26 @@ from .utils import remove_tree
 
 
 LOGGER = get_task_logger(__name__)
+ANNOTATION_FAILURE_MESSAGE = (
+    "Prokka annotation failed. Predictions are available, but annotation was not completed. "
+    "See the annotation log for details."
+)
+
+
+def _write_annotation_log(prokka_dir: Path, destination: Path) -> None:
+    """Collect only diagnostic files, keeping the original attempt files intact."""
+    parts = []
+    for relative_name in (
+        "prokka_output.txt", "prokka_error.txt", "prokka.log",
+        "metagenome-prokka/prokka_output.txt", "metagenome-prokka/prokka_compat_error.txt",
+        "metagenome-prokka/prokka.log",
+    ):
+        source = prokka_dir / relative_name
+        if source.is_file():
+            parts.append(f"--- {relative_name} ---\n{source.read_text(encoding='utf-8', errors='replace')}\n")
+    destination.write_text(
+        "\n".join(parts) or "No annotation diagnostics were generated.\n", encoding="utf-8"
+    )
 
 
 def _set_status(db: Session, job: Job, state: JobState, stage: str, progress: int | None) -> None:
@@ -165,6 +186,7 @@ def process_job(job_id: str) -> None:
         )
         _log_prediction_summary(records, phase="model")
 
+        warnings: list[dict[str, str]] = []
         annotation_gff = output_dir / "annotation.gff" if (output_dir / "annotation.gff").exists() else None
         if annotation_gff is not None:
             _set_status(db, job, JobState.running, "using uploaded annotation", 60)
@@ -188,7 +210,18 @@ def process_job(job_id: str) -> None:
                 )
         elif job.run_prokka:
             _set_status(db, job, JobState.running, "running prokka", 60)
-            prokka_gff = run_prokka_annotation(fasta_path, output_dir / "prokka", settings.prokka_threads)
+            prokka_dir = output_dir / "prokka"
+            try:
+                prokka_gff = run_prokka_annotation(fasta_path, prokka_dir, settings.prokka_threads)
+            except Exception:
+                # Annotation is a separate step: keep completed predictions and
+                # preserve the exception without presenting it as full success.
+                prokka_dir.mkdir(parents=True, exist_ok=True)
+                with (prokka_dir / "prokka_error.txt").open("a", encoding="utf-8") as handle:
+                    handle.write("\n" + traceback.format_exc())
+                LOGGER.exception("Prokka annotation failed public_id=%s", job.public_id)
+                prokka_gff = None
+            _write_annotation_log(prokka_dir, output_dir / "annotation.log")
             if prokka_gff is not None:
                 annotation_gff = output_dir / "annotation.gff"
                 shutil.copy2(prokka_gff, annotation_gff)
@@ -200,7 +233,8 @@ def process_job(job_id: str) -> None:
                     _file_size(annotation_gff),
                 )
             else:
-                LOGGER.info("Prokka annotation unavailable public_id=%s", job.public_id)
+                warnings.append({"code": "annotation_failed", "message": ANNOTATION_FAILURE_MESSAGE})
+                LOGGER.warning("Prokka annotation failed; keeping predictions public_id=%s", job.public_id)
         else:
             LOGGER.info("Annotation step skipped public_id=%s run_prokka=%s", job.public_id, job.run_prokka)
 
@@ -242,6 +276,7 @@ def process_job(job_id: str) -> None:
             "job_id": job.public_id,
             "options": job.options,
             "records": build_results(records, job.public_id),
+            "warnings": warnings,
             "downloads": {
                 "csv": f"/api/jobs/{job.public_id}/predictions.csv",
                 "h5": f"/api/jobs/{job.public_id}/predictions.h5",
@@ -250,6 +285,8 @@ def process_job(job_id: str) -> None:
         }
         if annotation_gff is not None:
             payload["downloads"]["annotation_gff"] = f"/api/jobs/{job.public_id}/annotation.gff"
+        if (output_dir / "annotation.log").exists():
+            payload["downloads"]["annotation_log"] = f"/api/jobs/{job.public_id}/annotation.log"
         if (output_dir / "six_frame.fasta").exists():
             payload["downloads"]["six_frame"] = f"/api/jobs/{job.public_id}/six_frame.fasta"
 
@@ -260,6 +297,7 @@ def process_job(job_id: str) -> None:
                 "predictions.csv",
                 "predictions.h5",
                 "annotation.gff",
+                "annotation.log",
                 "six_frame.fasta",
                 "sixframe.json",
                 "prf_products_manifest.json",
@@ -277,10 +315,10 @@ def process_job(job_id: str) -> None:
         _log_result_payload(payload, output_dir)
 
         job.state = JobState.done
-        job.stage = "done"
+        job.stage = "predictions completed; annotation failed" if warnings else "done"
         job.progress = 100
         job.completed_at = utcnow()
-        job.error_message = None
+        job.error_message = ANNOTATION_FAILURE_MESSAGE if warnings else None
         db.commit()
         LOGGER.info(
             "Job completed public_id=%s state=%s progress=%s results_json_bytes=%s",

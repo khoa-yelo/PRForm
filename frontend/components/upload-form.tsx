@@ -9,7 +9,7 @@ import { apiJson } from "../lib/api";
 const DEFAULT_STATUS = "Paste FASTA text or choose a file.";
 
 type WebExample = {
-  id: "influenza-plus1" | "khosta-minus1" | "nanovirus-no-prf";
+  id: "influenza-genome" | "sars-cov2" | "nanovirus-no-prf";
   label: string;
   expected: string;
 };
@@ -19,8 +19,8 @@ type LoadedWebExample = WebExample & {
 };
 
 const WEB_EXAMPLES: WebExample[] = [
-  { id: "influenza-plus1", label: "Influenza PA", expected: "+1 PRF near nt 582" },
-  { id: "khosta-minus1", label: "Khosta-2", expected: "-1 PRF near nt 13,248" },
+  { id: "influenza-genome", label: "Influenza A — full genome", expected: "Full genome (all segments)" },
+  { id: "sars-cov2", label: "SARS-CoV-2", expected: "Full genome" },
   { id: "nanovirus-no-prf", label: "Nanovirus", expected: "no PRF call" },
 ];
 

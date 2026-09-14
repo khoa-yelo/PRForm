@@ -8,5 +8,5 @@ dependencies:
   - h5py
   - biopython
   - bcbio-gff
-  - prokka
+  - prokka=1.15.6
   - pip

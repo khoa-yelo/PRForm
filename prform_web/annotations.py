@@ -29,17 +29,11 @@ _PROKKA_PARALLEL_BLAST_BLOCK = re.compile(
 
 
 def run_prokka_annotation(fasta_path: Path, output_dir: Path, threads: int) -> Path | None:
-    """Run Prokka and handle short inputs that produce no CDS rows.
+    """Run full annotation, preserving diagnostics for every attempt.
 
-    Prokka can complete successfully while producing a header/FASTA-only GFF
-    for short or unusual viral genomes.  For inputs below Prodigal's
-    single-genome minimum, a temporary compatibility copy of the installed
-    Prokka 1.15.6 launcher is used when its two known buggy source fragments
-    are present.  That copy selects Prodigal metagenome mode and serializes the
-    small BLASTP input, allowing normal Prokka product annotation.  It is never
-    installed or persisted.  If that compatibility retry cannot yield CDS
-    features, direct Prodigal metagenome mode remains the coordinate-only
-    fallback.  Retry directories are separate for diagnostics.
+    The existing compatibility retry also requests full annotation. If no
+    usable annotation is produced, return None instead of substituting
+    coordinate-only output. The worker reports that partial job outcome.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     prokka = shutil.which("prokka")
@@ -48,8 +42,21 @@ def run_prokka_annotation(fasta_path: Path, output_dir: Path, threads: int) -> P
         return None
 
     cmd = _prokka_wrapper_command(fasta_path, output_dir, threads)
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except OSError as error:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "prokka_error.txt").write_text(f"{error}\n", encoding="utf-8")
+        return None
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "prokka_output.txt").write_text(
+        f"exit_code={result.returncode}\n" + (result.stdout or "") + "\n" + (result.stderr or ""),
+        encoding="utf-8",
+    )
     if result.returncode != 0:
+        # The wrapper removes this directory before launching Prokka. A startup
+        # failure can leave it absent; preserve stderr without masking the cause.
+        output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / "prokka_error.txt").write_text(
             (result.stdout or "") + "\n" + (result.stderr or ""),
             encoding="utf-8",
@@ -58,6 +65,9 @@ def run_prokka_annotation(fasta_path: Path, output_dir: Path, threads: int) -> P
 
     gff = output_dir / "prokka.gff"
     if not gff.exists():
+        (output_dir / "prokka_error.txt").write_text(
+            "Prokka exited successfully but did not create prokka.gff.\n", encoding="utf-8"
+        )
         return None
 
     normal_features, normal_cds = _gff_annotation_counts(gff)
@@ -73,38 +83,14 @@ def run_prokka_annotation(fasta_path: Path, output_dir: Path, threads: int) -> P
     if compatibility_gff is not None:
         return compatibility_gff
 
-    prodigal = shutil.which("prodigal")
-    if prodigal is None:
-        if normal_features:
-            return gff
-        (output_dir / "prokka_error.txt").write_text(
-            "Prokka completed without CDS features and prodigal was not found for the metagenome fallback.\n",
-            encoding="utf-8",
-        )
-        return None
-
-    fallback_dir = output_dir / "metagenome"
-    fallback_dir.mkdir(parents=True, exist_ok=True)
-    fallback_gff = fallback_dir / "prokka.gff"
-    fallback_cmd = _prodigal_metagenome_command(prodigal, fasta_path, fallback_gff)
-    fallback = subprocess.run(fallback_cmd, capture_output=True, text=True, check=False)
-    fallback_features, fallback_cds = _gff_annotation_counts(fallback_gff)
-    if fallback.returncode == 0 and fallback_cds:
-        return fallback_gff
-
     # Keep a non-CDS primary annotation if Prokka did create one, but never
     # publish a header-only GFF as the job's annotation artifact.
     if normal_features:
         return gff
 
     (output_dir / "prokka_error.txt").write_text(
-        "Prokka completed without CDS features; direct Prodigal metagenome fallback did not produce usable annotation features.\n"
-        f"normal_features={normal_features} normal_cds={normal_cds} "
-        f"fallback_features={fallback_features} fallback_cds={fallback_cds} "
-        f"fallback_returncode={fallback.returncode}\n"
-        + (fallback.stdout or "")
-        + "\n"
-        + (fallback.stderr or ""),
+        "Prokka completed without CDS features and no usable annotation features were produced.\n"
+        "Annotation was not replaced with coordinate-only output. See the attempt logs for details.\n",
         encoding="utf-8",
     )
     return None
@@ -145,22 +131,6 @@ def _prokka_wrapper_command(
     return cmd
 
 
-def _prodigal_metagenome_command(prodigal: str, fasta_path: Path, gff_path: Path) -> list[str]:
-    """Build the direct Prodigal fallback command with an explicit meta mode."""
-    return [
-        prodigal,
-        "-i",
-        str(fasta_path),
-        "-o",
-        str(gff_path),
-        "-f",
-        "gff",
-        "-p",
-        "meta",
-        "-q",
-    ]
-
-
 def _run_short_sequence_prokka_compatibility(
     *,
     prokka: str,
@@ -171,7 +141,7 @@ def _run_short_sequence_prokka_compatibility(
     """Return a full Prokka short-sequence retry GFF when safely supported.
 
     The source check deliberately makes this opt-in by exact launcher content:
-    another Prokka version takes the existing direct-Prodigal fallback instead.
+    another Prokka version does not use this compatibility retry.
     """
     if _fasta_nucleotide_count(fasta_path) > _SHORT_SEQUENCE_PROKKA_MAX_NT:
         return None
@@ -203,6 +173,11 @@ def _run_short_sequence_prokka_compatibility(
     finally:
         launcher.unlink(missing_ok=True)
 
+    compatibility_dir.mkdir(parents=True, exist_ok=True)
+    (compatibility_dir / "prokka_output.txt").write_text(
+        f"exit_code={result.returncode}\n" + (result.stdout or "") + "\n" + (result.stderr or ""),
+        encoding="utf-8",
+    )
     compatibility_gff = compatibility_dir / "prokka.gff"
     compatibility_features, compatibility_cds = _gff_annotation_counts(compatibility_gff)
     if result.returncode == 0 and compatibility_cds:
