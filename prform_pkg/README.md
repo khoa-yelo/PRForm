@@ -17,8 +17,7 @@ From PyPI:
 pip install prform
 ```
 
-From bioconda (**work in progress** — recipe submitted, not yet on the
-channel; use pip until it lands):
+From bioconda:
 
 ```bash
 conda install -c conda-forge -c bioconda prform
