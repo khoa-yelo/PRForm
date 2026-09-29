@@ -1,7 +1,7 @@
 """
-PRFormPredictor — high-level interface around the bundled model + calibrator.
+PRFormPredictor — high-level interface around the bundled models + calibrators.
 
-Loads the trained PRForm_10k checkpoint and the PRFormCalibrator, runs
+Loads a bundled PRForm checkpoint and its matching PRFormCalibrator, runs
 inference in batches over FASTA-derived blocks, applies per-block
 calibration (matching how the calibrator was fit), aggregates per-record
 profiles, and returns a clean list of result dicts.
@@ -13,25 +13,86 @@ from importlib.resources import files
 import numpy as np
 import torch
 
-from prform._calibrator import PRFormCalibrator, load_bundled_calibrator
+from prform._calibrator import PRFormCalibrator, load_components
 from prform._io import parse_fasta, reverse_complement, sequence_to_blocks
-from prform._model import PRForm_10k
+from prform._model import PRForm_10k, PRForm_2k
 
 
 _DEFAULT_BLOCK_LEN = 15000
-_DEFAULT_FLANK = 5000
 _TYPE_LABEL = {0: 0, 1: -1, 2: 1}
 
+# Bundled models. Every entry produces identical inputs and outputs — same
+# block_len, same record schema, same per-nucleotide tracks — so they are
+# drop-in interchangeable. Only the receptive field (and therefore the flank
+# of context each block carries) differs.
+#
+# Each model ships with the calibrator that was fit on *its own* predictions;
+# swapping a model always swaps its calibrator with it, because calibration
+# is specific to a checkpoint's probability scale.
+_MODELS = {
+    "10k": {
+        "arch": PRForm_10k,
+        "subdir": None,                 # lives at the _data root
+        "flank": 5000,                  # receptive field 10001
+        "block_len": _DEFAULT_BLOCK_LEN,
+        "description": "10001 nt context (+/-5000)",
+    },
+    "2k": {
+        "arch": PRForm_2k,
+        "subdir": "ctx2001",
+        "flank": 1000,                  # receptive field 2001
+        "block_len": _DEFAULT_BLOCK_LEN,
+        "description": "2001 nt context (+/-1000), half the parameters",
+    },
+}
 
-def _load_bundled_checkpoint(device):
-    """Load the bundled PRForm_10k weights."""
-    model = PRForm_10k(in_channels=4, mid_channels=32, out_channels=3, dropout=0.0)
-    path = files("prform._data").joinpath("model_best.pth")
-    with path.open("rb") as fh:
-        state = torch.load(fh, map_location=device, weights_only=True)
+DEFAULT_MODEL = "10k"
+MODEL_NAMES = tuple(_MODELS)
+
+
+def available_models():
+    """{name: description} for the bundled models."""
+    return {k: v["description"] for k, v in _MODELS.items()}
+
+
+def _model_spec(name):
+    try:
+        return _MODELS[name]
+    except KeyError:
+        raise ValueError(
+            f"Unknown model {name!r}. Choose from {', '.join(MODEL_NAMES)}."
+        ) from None
+
+
+def _data_path(subdir, filename):
+    base = files("prform") / "_data"
+    return base / filename if subdir is None else base / subdir / filename
+
+
+def _build_arch(spec):
+    return spec["arch"](in_channels=4, mid_channels=32, out_channels=3,
+                        dropout=0.0)
+
+
+def _load_state(model, fh_or_path, device):
+    state = torch.load(fh_or_path, map_location=device, weights_only=True)
     model.load_state_dict(state)
     model.to(device).eval()
     return model
+
+
+def _load_bundled_checkpoint(spec, device):
+    """Load the bundled weights for one registry entry."""
+    path = _data_path(spec["subdir"], "model_best.pth")
+    with path.open("rb") as fh:
+        return _load_state(_build_arch(spec), fh, device)
+
+
+def _load_bundled_calibrator_for(spec):
+    """Load the calibrator bundled alongside one registry entry."""
+    path = _data_path(spec["subdir"], "calibrator_components.joblib")
+    with path.open("rb") as fh:
+        return PRFormCalibrator(**load_components(fh))
 
 
 def _to_device(device):
@@ -139,45 +200,50 @@ class PRFormPredictor:
     """
     Parameters
     ----------
+    model : str
+        Which bundled model to use. See ``available_models()``:
+
+          "10k" (default) — 10001 nt context (+/-5000)
+          "2k"            — 2001 nt context (+/-1000), half the parameters
+
+        The choice fixes the architecture, the block geometry, and the
+        matching bundled calibrator. Inputs and outputs are identical for
+        every model, so the two are drop-in interchangeable.
     checkpoint : str or None
-        Path to a PRForm checkpoint. None uses the bundled model.
+        Path to a PRForm checkpoint. None uses the bundled weights for
+        ``model``. A custom checkpoint must match ``model``'s architecture.
     calibrator : PRFormCalibrator, str, or None
-        Calibrator object, path to a components-dict joblib, or None for
-        the bundled calibrator.
+        Calibrator object, path to a components-dict joblib, or None for the
+        calibrator bundled with ``model``. A calibrator is specific to the
+        checkpoint it was fit on — only override it alongside ``checkpoint``.
     device : str or torch.device, optional
         "cuda", "cpu", or torch.device(). Auto-detect if None.
-    block_len, flank : int
+    block_len, flank : int or None
         Override only if you trained a custom checkpoint with different
-        block geometry. Defaults match the bundled model.
+        block geometry. None takes the values for ``model``.
     batch_size : int
     """
 
-    def __init__(self, checkpoint=None, calibrator=None, device=None,
-                 block_len=_DEFAULT_BLOCK_LEN, flank=_DEFAULT_FLANK,
-                 batch_size=36):
+    def __init__(self, model=DEFAULT_MODEL, checkpoint=None, calibrator=None,
+                 device=None, block_len=None, flank=None, batch_size=36):
+        spec = _model_spec(model)
+        self.model_name = model
         self.device = _to_device(device)
-        self.block_len = int(block_len)
-        self.flank = int(flank)
+        self.block_len = int(spec["block_len"] if block_len is None else block_len)
+        self.flank = int(spec["flank"] if flank is None else flank)
         self.batch_size = int(batch_size)
 
         if checkpoint is None:
-            self.model = _load_bundled_checkpoint(self.device)
+            self.model = _load_bundled_checkpoint(spec, self.device)
         else:
-            self.model = PRForm_10k(in_channels=4, mid_channels=32,
-                                     out_channels=3, dropout=0.0)
-            state = torch.load(checkpoint, map_location=self.device,
-                               weights_only=True)
-            self.model.load_state_dict(state)
-            self.model.to(self.device).eval()
+            self.model = _load_state(_build_arch(spec), checkpoint, self.device)
 
         if calibrator is None:
-            self.calibrator = load_bundled_calibrator()
+            self.calibrator = _load_bundled_calibrator_for(spec)
         elif isinstance(calibrator, PRFormCalibrator):
             self.calibrator = calibrator
         else:
-            import joblib
-            components = joblib.load(calibrator)
-            self.calibrator = PRFormCalibrator(**components)
+            self.calibrator = PRFormCalibrator(**load_components(calibrator))
 
     @torch.no_grad()
     def _infer_blocks(self, blocks):

@@ -4,10 +4,10 @@ Predict programmed ribosomal frameshift (PRF) sites in Viral genomes.
 
 `prform` is a deep-learning tool that scores every nucleotide in viral genome
 sequence for the probability that a -1 or +1 frameshift event occurs there.
-Predictions come from a 1D residual network with a 10 kb receptive
-field.
+Predictions come from a 1D residual network; two trained models are bundled
+and selectable with `--model` (see [Choosing a model](#choosing-a-model)).
 
-The model was trained on NCBI ~50,000 deduplicated viral genomes (as of Feb 2026). Trained model checkpoint and calibrator are bundled with the package and ready to run.
+The models were trained on NCBI ~50,000 deduplicated viral genomes (as of Feb 2026). Trained model checkpoints and calibrators are bundled with the package and ready to run.
 
 ## Install
 
@@ -81,6 +81,34 @@ with h5py.File("results/predictions.h5") as f:
         plus1  = g["plus1_PRF_prob"][:]
         prf_track = minus1 + plus1
 ```
+
+## Choosing a model
+
+Two trained models ship with the package. Both were trained on the same data
+with the same scheme and differ only in how much sequence context each
+position sees:
+
+| `--model` | context | receptive field | parameters | notes |
+| --- | --- | --- | --- | --- |
+| `10k` *(default)* | +/-5000 nt | 10001 | 696,739 | the original model |
+| `2k` | +/-1000 nt | 2001 | 359,043 | half the size, narrower context |
+
+```bash
+prform predict input.fasta --outdir results/ --model 2k
+```
+
+**Input and output are identical for both models** — same CSV columns, same
+HDF5 layout, same per-nucleotide track shapes — so you can swap `--model`
+without touching anything downstream. Only the probabilities change.
+
+Each model ships with the calibrator that was fit on its own predictions, and
+`--model` selects both together. Calibration is specific to a checkpoint's
+probability scale, so only override `--calibrator` alongside `--checkpoint`.
+
+On held-out validation data the two are close: the `10k` model is marginally
+better at ranking (sequence-level PR-AUC 0.892 vs 0.884) while `2k` reaches
+comparable peak localisation at half the parameters. `10k` remains the
+default; `2k` is worth trying when context beyond ~1 kb is unlikely to help.
 
 ## Scoring both strands
 
@@ -175,7 +203,8 @@ Each labeled-positive FASTA header carries the labeled site for easy comparison.
 ```python
 from prform import PRFormPredictor
 
-predictor = PRFormPredictor()                      # loads bundled weights
+predictor = PRFormPredictor()                      # default bundled model (10k)
+predictor = PRFormPredictor(model="2k")            # narrow-context model
 results = predictor.predict_fasta("input.fasta")   # list of dicts
 # or
 results = predictor.predict_sequences([("rec1", "ACGT" * 1000)])
@@ -198,6 +227,16 @@ Each result entry is:
 
 Track names match `predictions.h5`, and everything is in forward-genome
 coordinates. `fwd`/`rev` are populated only with `both_strands=True`.
+
+The result schema does not depend on which model is selected. To list the
+bundled models programmatically:
+
+```python
+from prform import available_models
+available_models()
+# {'10k': '10001 nt context (+/-5000)',
+#  '2k':  '2001 nt context (+/-1000), half the parameters'}
+```
 
 ## Hardware
 

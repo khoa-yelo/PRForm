@@ -2,7 +2,12 @@
 
 from importlib.resources import files
 
-from prform.predictor import PRFormPredictor
+from prform.predictor import (
+    DEFAULT_MODEL,
+    MODEL_NAMES,
+    PRFormPredictor,
+    available_models,
+)
 
 
 def examples_dir():
@@ -10,5 +15,6 @@ def examples_dir():
     return files("prform") / "_data" / "examples"
 
 
-__version__ = "0.2.1"
-__all__ = ["PRFormPredictor", "examples_dir", "__version__"]
+__version__ = "0.3.0"
+__all__ = ["PRFormPredictor", "available_models", "examples_dir",
+           "DEFAULT_MODEL", "MODEL_NAMES", "__version__"]

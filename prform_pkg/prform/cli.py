@@ -14,7 +14,12 @@ import numpy as np
 
 from prform import __version__
 from prform._io import parse_fasta
-from prform.predictor import PRFormPredictor
+from prform.predictor import (
+    DEFAULT_MODEL,
+    MODEL_NAMES,
+    PRFormPredictor,
+    available_models,
+)
 
 CSV_FILENAME = "predictions.csv"
 H5_FILENAME = "predictions.h5"
@@ -35,10 +40,20 @@ def _parse_args(argv=None):
                     help=f"Output directory; writes {CSV_FILENAME} and {H5_FILENAME}.")
     pp.add_argument("--top-k", type=int, default=3,
                     help="Number of top peaks per record to report. Default: 3.")
+    pp.add_argument("--model", type=str, default=DEFAULT_MODEL,
+                    choices=list(MODEL_NAMES),
+                    help="Which bundled model to use — "
+                         + "; ".join(f"{k}: {v}" for k, v in available_models().items())
+                         + ". Output format is identical for every model. "
+                           f"Default: {DEFAULT_MODEL}.")
     pp.add_argument("--checkpoint", type=str, default=None,
-                    help="Override the bundled model checkpoint (.pth).")
+                    help="Override the bundled model checkpoint (.pth). Must "
+                         "match the architecture selected by --model.")
     pp.add_argument("--calibrator", type=str, default=None,
-                    help="Override the bundled calibrator (components dict joblib).")
+                    help="Override the calibrator bundled with --model "
+                         "(components dict joblib). Calibration is specific "
+                         "to the checkpoint it was fit on, so override this "
+                         "only together with --checkpoint.")
     pp.add_argument("--device", type=str, default=None,
                     help="'cuda', 'cpu', or e.g. 'cuda:1'. Auto-detect if omitted.")
     pp.add_argument("--batch-size", type=int, default=36,
@@ -184,13 +199,18 @@ def _cmd_predict(args, log):
     import h5py
 
     log.info("prform %s", __version__)
-    log.info("Loading model + calibrator ...")
+    log.info("Loading model %r + calibrator ...", args.model)
     predictor = PRFormPredictor(
+        model=args.model,
         checkpoint=args.checkpoint,
         calibrator=args.calibrator,
         device=args.device,
         batch_size=args.batch_size,
     )
+    log.info("Model: %s (%s); context %d nt (flank +/-%d)",
+             predictor.model_name,
+             available_models()[predictor.model_name],
+             2 * predictor.flank + 1, predictor.flank)
     log.info("Device: %s", predictor.device)
 
     os.makedirs(args.outdir, exist_ok=True)

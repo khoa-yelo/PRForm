@@ -5,7 +5,7 @@ import tempfile
 
 import numpy as np
 
-from prform import PRFormPredictor
+from prform import DEFAULT_MODEL, MODEL_NAMES, PRFormPredictor, available_models
 
 
 def _toy_fasta(path, n_records=2, length=400):
@@ -161,3 +161,79 @@ def test_predict_fasta_smoke():
                 i = t["pos"] - 1
                 assert t["minus1_PRF_prob"] == r["minus1_PRF_prob"][i]
                 assert t["plus1_PRF_prob"] == r["plus1_PRF_prob"][i]
+
+
+def test_model_registry_geometry():
+    """Every bundled model must satisfy receptive_field == 2*flank + 1 and
+    emit exactly block_len positions, or the block stitching silently
+    misaligns."""
+    import torch
+
+    assert DEFAULT_MODEL in MODEL_NAMES
+    assert set(available_models()) == set(MODEL_NAMES)
+    for name in MODEL_NAMES:
+        p = PRFormPredictor(model=name, device="cpu")
+        assert p.model_name == name
+        assert p.model.receptive_field == 2 * p.flank + 1
+        assert p.block_len == 15000
+        x = torch.randn(1, 4, p.block_len + 2 * p.flank)
+        with torch.no_grad():
+            y = p.model(x)
+        assert y.shape == (1, 3, p.block_len)
+
+
+def test_unknown_model_rejected():
+    try:
+        PRFormPredictor(model="does-not-exist")
+    except ValueError as exc:
+        assert "does-not-exist" in str(exc)
+    else:
+        raise AssertionError("unknown model name was accepted")
+
+
+def test_models_share_io_schema_but_differ_in_values():
+    """--model must change the numbers without changing the output shape:
+    same records, same keys, same array shapes, different probabilities."""
+    with tempfile.TemporaryDirectory() as td:
+        fa = os.path.join(td, "toy.fa")
+        _toy_fasta(fa, n_records=2, length=400)
+
+        out = {}
+        for name in MODEL_NAMES:
+            predictor = PRFormPredictor(model=name, device="cpu", batch_size=2)
+            out[name] = predictor.predict_fasta(fa, top_k=3)
+
+        ref = out[DEFAULT_MODEL]
+        for name, recs in out.items():
+            assert len(recs) == len(ref)
+            for a, b in zip(recs, ref):
+                assert a["accession_id"] == b["accession_id"]
+                assert set(a) == set(b)
+                assert a["length"] == b["length"]
+                for track in ("no_PRF_prob", "minus1_PRF_prob", "plus1_PRF_prob"):
+                    assert a[track].shape == b[track].shape
+                    assert a[track].dtype == b[track].dtype
+                assert len(a["top"]) == len(b["top"])
+                for ta, tb in zip(a["top"], b["top"]):
+                    assert set(ta) == set(tb)
+
+        # Distinct checkpoints must not produce byte-identical tracks; if they
+        # do, the registry loaded the same weights twice.
+        if len(MODEL_NAMES) > 1:
+            first, second = MODEL_NAMES[0], MODEL_NAMES[1]
+            assert not np.allclose(out[first][0]["minus1_PRF_prob"],
+                                   out[second][0]["minus1_PRF_prob"])
+
+
+def test_each_model_loads_its_own_calibrator():
+    """The 2k calibrator is fit on 2k predictions; loading the wrong one
+    would be silently miscalibrated rather than an error."""
+    cals = {}
+    for name in MODEL_NAMES:
+        p = PRFormPredictor(model=name, device="cpu")
+        cals[name] = p.calibrator.iso_seq.transform(
+            np.linspace(0.0, 1.0, 101)
+        )
+    if len(MODEL_NAMES) > 1:
+        a, b = (cals[n] for n in MODEL_NAMES[:2])
+        assert not np.allclose(a, b, equal_nan=True)

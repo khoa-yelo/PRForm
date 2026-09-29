@@ -67,9 +67,17 @@ class PRFormCalibrator:
         return float(self.iso_seq.transform([float(prf_max)])[0])
 
 
+def load_components(fh):
+    """Load a components dict from an open binary handle or a path."""
+    return joblib.load(fh)
+
+
 def load_bundled_calibrator():
-    """Load the calibrator shipped inside the package."""
+    """Load the calibrator for the default bundled model.
+
+    Retained for backwards compatibility; PRFormPredictor selects the
+    calibrator that matches the chosen model instead.
+    """
     path = files("prform._data").joinpath("calibrator_components.joblib")
     with path.open("rb") as fh:
-        components = joblib.load(fh)
-    return PRFormCalibrator(**components)
+        return PRFormCalibrator(**load_components(fh))
