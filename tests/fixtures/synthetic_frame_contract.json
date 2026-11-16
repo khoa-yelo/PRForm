@@ -1,0 +1,8 @@
+{
+  "description": "Constructed sequence and hand-checked expectations for the last-upstream-base preview convention. No biological input or model result.",
+  "sequence": "ATGAAACCCGGGTTTAAACCCGGGTTTAAATAA",
+  "boundary1": 9,
+  "upstream": "MKP",
+  "minus": {"start0": 8, "downstream": "RV", "hit_stop": true},
+  "plus": {"start0": 10, "downstream": "GLNPGLN", "hit_stop": false}
+}

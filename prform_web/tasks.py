@@ -42,6 +42,20 @@ def _write_annotation_log(prokka_dir: Path, destination: Path) -> None:
     )
 
 
+def _renamed_record_notices(output_dir: Path) -> list[dict[str, str]]:
+    """Tell the user which submitted record names were changed to link-safe names."""
+    path = output_dir / "renamed_records.json"
+    if not path.exists():
+        return []
+    renamed = json.loads(path.read_text(encoding="utf-8"))
+    pairs = "; ".join(f"{item['original']} → {item['renamed']}" for item in renamed[:5])
+    more = f" and {len(renamed) - 5} more" if len(renamed) > 5 else ""
+    return [{
+        "code": "records_renamed",
+        "message": f"Some record names contained characters that cannot be used in links, so they were renamed: {pairs}{more}.",
+    }]
+
+
 def _set_status(db: Session, job: Job, state: JobState, stage: str, progress: int | None) -> None:
     job.state = state
     job.stage = stage
@@ -276,7 +290,7 @@ def process_job(job_id: str) -> None:
             "job_id": job.public_id,
             "options": job.options,
             "records": build_results(records, job.public_id),
-            "warnings": warnings,
+            "warnings": warnings + _renamed_record_notices(output_dir),
             "downloads": {
                 "csv": f"/api/jobs/{job.public_id}/predictions.csv",
                 "h5": f"/api/jobs/{job.public_id}/predictions.h5",
@@ -301,11 +315,18 @@ def process_job(job_id: str) -> None:
                 "six_frame.fasta",
                 "sixframe.json",
                 "prf_products_manifest.json",
+                "renamed_records.json",
             ]:
                 path = output_dir / name
                 if path.exists():
                     archive.write(path, arcname=name)
                     bundle_members.append(name)
+            # The manifest names these hypothetical fusion products.
+            for path in sorted((output_dir / "products").glob("*")):
+                if path.is_file():
+                    arcname = f"products/{path.name}"
+                    archive.write(path, arcname=arcname)
+                    bundle_members.append(arcname)
         LOGGER.info(
             "Bundle written public_id=%s members=%s bytes=%s",
             job.public_id,

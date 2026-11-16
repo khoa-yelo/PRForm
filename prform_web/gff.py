@@ -1,7 +1,48 @@
 from __future__ import annotations
 
+from .fasta import normalize_accession_id, sanitize_header
+
 
 ANNOTATION_FEATURE_TYPES = {"CDS", "gene", "ORF"}
+
+
+def normalize_gff_sequence_ids(text: str) -> str:
+    """Keep GFF sequence references aligned with normalized FASTA headers."""
+    original_ids: dict[str, str] = {}
+
+    def normalize(seqid: str) -> str:
+        normalized = normalize_accession_id(seqid)
+        original = original_ids.setdefault(normalized, seqid)
+        if original != seqid:
+            raise ValueError(
+                f"GFF sequence IDs '{original}' and '{seqid}' both normalize to '{normalized}'."
+            )
+        return normalized
+
+    lines: list[str] = []
+    in_fasta = False
+    for raw_line in text.splitlines(keepends=True):
+        line = raw_line.strip()
+        if line == "##FASTA":
+            in_fasta = True
+        elif in_fasta:
+            if line.startswith(">"):
+                header = line[1:].strip()
+                if header:
+                    normalize(header.split()[0])
+                raw_line = raw_line.replace(line, f">{sanitize_header(header)}", 1)
+        elif line.startswith("##sequence-region"):
+            parts = line.split()
+            if len(parts) >= 2:
+                raw_line = raw_line.replace(parts[1], normalize(parts[1]), 1)
+        elif line and not line.startswith("#"):
+            fields = raw_line.split("\t")
+            if len(fields) >= 9:
+                seqid = fields[0].strip()
+                fields[0] = fields[0].replace(seqid, normalize(seqid), 1)
+                raw_line = "\t".join(fields)
+        lines.append(raw_line)
+    return "".join(lines)
 
 
 def extract_embedded_fasta_text(text: str) -> str | None:

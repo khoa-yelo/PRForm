@@ -29,6 +29,8 @@ export default function HelpPage() {
         </ol>
         <p className="help-note">
           The test buttons load the full Influenza A genome (all segments), the full SARS-CoV-2 genome, and a Nanovirus no-PRF control.
+          Each loads with its NCBI RefSeq annotation GFF attached as gene context; its candidates still come from the model.
+          Clear the annotation to run the sequence without it.
         </p>
       </section>
 
@@ -42,7 +44,7 @@ export default function HelpPage() {
             </div>
             <div>
               <dt>Genome FASTA</dt>
-              <dd>One or more nucleotide records in FASTA format. Each record has its own result card. The original sequence remains available independently of Prokka.</dd>
+              <dd>One or more nucleotide records in FASTA format. Each record has its own result card. The original sequence remains available independently of Prokka. Record names may contain any characters: ones that cannot be used in links, such as <code>/</code>, <code>|</code>, <code>:</code> and <code>;</code>, are replaced with <code>_</code>, and the results page lists every renamed record.</dd>
             </div>
             <div>
               <dt>Trusted annotation GFF</dt>
@@ -95,10 +97,11 @@ export default function HelpPage() {
         <ul>
           <li><strong>Annotation rows</strong> show stranded coding features from the supplied or generated GFF on separate + and − rows. Unstranded and noncoding features are omitted from this compact genome view.</li>
           <li><strong>Frameshift products</strong> use green for the annotated/original frame and the shared sequence before the slip site, blue after a -1 shift, and orange after a +1 shift. These are translation previews at the selected position and shift. Moving the marker or changing the shift does not change the returned candidate call or probabilities.</li>
+          <li><strong>Where the frame shifts:</strong> a frame can only shift between codons, so the preview shifts it right after the codon that contains the selected position. The panel names that codon, and a line marked “frame shifts here” shows the spot; the model’s position and probabilities are not changed. A gene annotated in several pieces, such as one with an intron or an annotated frameshift like SARS-CoV-2 ORF1ab, is joined in reading order first; its bars are drawn only over the pieces, and a codon split by a junction appears as one box per part. Missing CDS phase or an earlier stop codon can leave the product unresolved, in which case only the reading frames are shown.</li>
           <li><strong>PRF probability per nucleotide</strong> shows separate P(-1 PRF) and P(+1 PRF) bar tracks. At close zoom, bars show individual positions. When zoomed out, each bar shows the highest class probability in a group of positions; the two tracks can reach their maxima at different positions.</li>
           <li><strong>6-frame ORFs and stops</strong> appears when six-frame output was requested and is available for the selected record. Its loading and availability states are separate from annotation and original-sequence access.</li>
           <li><strong>Sequence and product availability</strong> are separate. A product panel without usable coding context does not mean the original nucleotide sequence is missing.</li>
-          <li>Use <strong>Zoom in</strong> or the mouse wheel. At close zoom, aligned DNA triplets and translated amino acids appear directly in the upper Frameshift products rows.</li>
+          <li>Use <strong>Zoom in</strong> or the mouse wheel. At close zoom, aligned DNA triplets and translated amino acids appear directly in the upper Frameshift products rows. Near the selected site they show its frameshift product. Elsewhere they show the reading frames in view: row 0 is each annotated gene’s own frame, and rows -1 and +1 are one base back and forward of it. Click the track to preview a frameshift there, or use <strong>Go to site</strong> to return. Codons of a − strand gene read right to left, and the track says so.</li>
         </ul>
       </section>
 
@@ -111,7 +114,7 @@ export default function HelpPage() {
           <li><strong>Annotation GFF</strong>, when present, is the annotation used in the Genome Track.</li>
           <li><strong>Annotation log</strong> records diagnostics when Prokka was requested and is also included in the job ZIP.</li>
           <li><strong>Six-frame translations (FASTA)</strong> contains the generated translations. ORF and stop-codon context is shown separately in the Genome Track.</li>
-          <li><strong>Job files (ZIP)</strong> bundles the files generated for that job.</li>
+          <li><strong>Job files (ZIP)</strong> bundles the files generated for that job. When an annotation is available, its <code>products/</code> folder holds the hypothetical -1 and +1 fusion proteins for the top candidates called as PRF, listed in <code>prf_products_manifest.json</code>; each records the candidate position and the junction used.</li>
         </ul>
       </section>
 

@@ -16,6 +16,8 @@ type WebExample = {
 
 type LoadedWebExample = WebExample & {
   fasta_text: string;
+  annotation_filename?: string | null;
+  annotation_text?: string | null;
 };
 
 const WEB_EXAMPLES: WebExample[] = [
@@ -28,6 +30,7 @@ export function UploadForm() {
   const router = useRouter();
   const [file, setFile] = useState<File | null>(null);
   const [annotationFile, setAnnotationFile] = useState<File | null>(null);
+  const [annotationFromExample, setAnnotationFromExample] = useState(false);
   const [fastaText, setFastaText] = useState("");
   const [runProkka, setRunProkka] = useState(true);
   const [runSixFrame, setRunSixFrame] = useState(true);
@@ -67,6 +70,7 @@ export function UploadForm() {
 
   const setSelectedAnnotationFile = (next: File | null) => {
     setAnnotationFile(next);
+    setAnnotationFromExample(false);
     if (next) {
       setStatus(`Selected ${next.name} as the annotation file.`);
       return;
@@ -98,14 +102,21 @@ export function UploadForm() {
     setStatus(`Loading ${example.label} test data...`);
     try {
       const loaded = await apiJson<LoadedWebExample>(`/api/examples/${example.id}`);
+      // The example's GFF appears in the annotation field, so it can be cleared before running.
+      const annotation = loaded.annotation_text
+        ? new File([loaded.annotation_text], loaded.annotation_filename || `${example.id}.gff`, { type: "text/plain" })
+        : null;
       setFile(null);
-      setAnnotationFile(null);
+      setAnnotationFile(annotation);
+      setAnnotationFromExample(annotation !== null);
       setFastaText(loaded.fasta_text);
       setRunProkka(false);
       setBothStrands(false);
       if (fastaInputRef.current) fastaInputRef.current.value = "";
       if (annotationInputRef.current) annotationInputRef.current.value = "";
-      setStatus(`Loaded ${loaded.label}: ${loaded.expected}. Prokka is off for this quick PRF test.`);
+      setStatus(annotation
+        ? `Loaded ${loaded.label}: ${loaded.expected}. Its annotation GFF is attached as gene context; candidates still come from the model.`
+        : `Loaded ${loaded.label}: ${loaded.expected}. Prokka is off for this quick PRF test.`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Could not load the example FASTA.");
     } finally {
@@ -166,7 +177,8 @@ export function UploadForm() {
       form.set(
         "options",
         JSON.stringify({
-          submission_mode: annotationFile ? "annotated" : "predict",
+          // An example's GFF is gene context only: curated sites must not replace its model candidates.
+          submission_mode: annotationFile && !annotationFromExample ? "annotated" : "predict",
           run_prokka: annotationFile ? false : runProkka,
           run_six_frame: runSixFrame,
           both_strands: bothStrands,
@@ -204,7 +216,7 @@ export function UploadForm() {
           <section id="examples" className="example-panel" aria-labelledby="example-panel-title">
             <div>
               <strong id="example-panel-title">Try a test sequence</strong>
-              <span>Loads a packaged FASTA and its expected outcome before you run it.</span>
+              <span>Loads a packaged FASTA, its matching annotation GFF, and the expected outcome before you run it.</span>
             </div>
             <div className="example-actions">
               {WEB_EXAMPLES.map((example) => (
@@ -281,7 +293,11 @@ export function UploadForm() {
               <button type="button" className="secondary-button" onClick={clearAnnotationFile}>Clear</button>
             ) : null}
           </div>
-          <p className="helper-text">Uploaded GFF is optional. If present, curated ribosomal-slippage sites are used and Prokka is skipped.</p>
+          <p className="helper-text">
+            {annotationFromExample
+              ? "This example's GFF supplies gene context only. Candidates come from the model and Prokka is skipped."
+              : "Uploaded GFF is optional. If present, curated ribosomal-slippage sites are used and Prokka is skipped."}
+          </p>
         </section>
 
         <aside className="options-pane">
@@ -324,7 +340,7 @@ export function UploadForm() {
             per sequence, limited by available positions. Larger values increase processing time and download size.
           </p>
 
-          <div className="status-line">{status}</div>
+          <div className="status-line" role="status" aria-live="polite">{status}</div>
           <button className="primary-button" disabled={!canSubmit || submitting}>
             {submitting ? "Submitting" : "Run"}
           </button>

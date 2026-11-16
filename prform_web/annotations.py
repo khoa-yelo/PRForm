@@ -544,6 +544,8 @@ def seed_prf_products(
                 str(script),
                 "-i",
                 str(fasta_path),
+                "--record-id",
+                accession,
                 "--gff",
                 str(gff_path),
                 "--prf-site",
@@ -552,17 +554,26 @@ def seed_prf_products(
                 str(out_faa),
                 "--output-tsv",
                 str(out_tsv),
+                # The results page previews these two shifts only.
+                "--shifts=-1,+1",
             ]
             if strands_by_record is not None:
                 cmd += ["--strand", "-" if strands_by_record.get(accession) == "-" else "+"]
             result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            has_products = result.returncode == 0 and out_faa.exists() and out_faa.stat().st_size > 0
+            if not has_products:
+                # Keep empty outputs out of the job bundle.
+                out_faa.unlink(missing_ok=True)
+                out_tsv.unlink(missing_ok=True)
             summaries.append(
                 {
                     "accession_id": accession,
                     "pos": pos,
-                    "ok": result.returncode == 0,
-                    "fasta": out_faa.name if out_faa.exists() else None,
-                    "summary": out_tsv.name if out_tsv.exists() else None,
+                    "ok": has_products,
+                    "status": "ready" if has_products else "unresolved" if result.returncode == 0 else "failed",
+                    # Paths are relative to the job bundle.
+                    "fasta": f"{products_dir.name}/{out_faa.name}" if has_products else None,
+                    "summary": f"{products_dir.name}/{out_tsv.name}" if has_products and out_tsv.exists() else None,
                 }
             )
     path = output_dir / "prf_products_manifest.json"

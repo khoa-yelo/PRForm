@@ -15,8 +15,9 @@ from sqlalchemy.orm import Session
 
 from .database import get_db, init_database
 from .examples import load_web_example as _load_web_example
+from .examples import load_web_example_annotation as _load_web_example_annotation
 from .fasta import FastaRecord, parse_fasta_text, read_upload_bytes, validate_records, write_fasta
-from .gff import extract_embedded_fasta_text, extract_gff_sequence_ids, validate_gff_text
+from .gff import extract_embedded_fasta_text, extract_gff_sequence_ids, normalize_gff_sequence_ids, validate_gff_text
 from .models import Job, JobState
 from .prediction import read_track_bytes
 from .schemas import CreateJobResponse, JobOptions, JobResultsResponse, JobStatusResponse
@@ -126,8 +127,8 @@ def _find_bundled_annotation_for_records(records: list[FastaRecord]) -> tuple[st
             if not annotation_path.is_file() or not annotation_path.name.lower().endswith((".gff", ".gff3")):
                 continue
             try:
-                annotation_text = annotation_path.read_text(encoding="utf-8")
-            except (OSError, UnicodeError):
+                annotation_text = normalize_gff_sequence_ids(annotation_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, ValueError):
                 continue
             if set(submitted_sequences).issubset(extract_gff_sequence_ids(annotation_text)):
                 return annotation_path.name, annotation_text
@@ -148,16 +149,19 @@ def _iter_bundled_fastas(directory):
 
 
 @app.get("/api/examples/{example_id}")
-def get_web_example(example_id: str) -> dict[str, str]:
+def get_web_example(example_id: str) -> dict[str, str | None]:
     bundled_example = _load_web_example(example_id)
     if bundled_example is None:
         raise HTTPException(status_code=404, detail="Example file not found or unreadable.")
     example, fasta_text = bundled_example
+    annotation_filename, annotation_text = _load_web_example_annotation(example_id) or (None, None)
     return {
         "id": example_id,
         "label": example["label"],
         "expected": example["expected"],
         "fasta_text": fasta_text,
+        "annotation_filename": annotation_filename,
+        "annotation_text": annotation_text,
     }
 
 
@@ -188,6 +192,7 @@ async def create_job(
                 settings.max_upload_bytes,
                 label="annotation file",
             )
+            annotation_text = normalize_gff_sequence_ids(annotation_text)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -277,6 +282,14 @@ async def create_job(
     output_dir.mkdir(parents=True, exist_ok=True)
     input_path = output_dir / "input.fasta"
     write_fasta(records, input_path)
+    renamed = [
+        {"original": record.original_id, "renamed": record.accession_id}
+        for record in records
+        if record.original_id and record.original_id != record.accession_id
+    ]
+    if renamed:
+        # The results page lists these so each record can be traced to its submitted name.
+        (output_dir / "renamed_records.json").write_text(json.dumps(renamed, indent=2), encoding="utf-8")
 
     if annotation_text is not None:
         try:

@@ -32,11 +32,11 @@ const workspaceCode = compile(
 const apiCode = compile(readFileSync(path.join(frontend, "lib/api.ts"), "utf8"), "api.ts");
 const neverFetch = async () => { throw new Error("Unmocked network access is forbidden in this test."); };
 
-function loadWorkspace({ hooks = React, fetchMock = neverFetch, productSet, resizeObserver } = {}) {
+function loadWorkspace({ hooks = React, fetchMock = neverFetch, productSet, resizeObserver, timers } = {}) {
   const browser = {
     location: { hostname: "localhost", origin: "http://localhost:8000" },
     addEventListener() {}, removeEventListener() {},
-    setTimeout() { return 1; }, clearTimeout() {},
+    setTimeout: timers?.setTimeout ?? (() => 1), clearTimeout() {},
     requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
   };
   const evaluate = (code, dependencies) => {
@@ -55,7 +55,7 @@ function loadWorkspace({ hooks = React, fetchMock = neverFetch, productSet, resi
   // Interaction tests supply already-computed display objects. No translation
   // or prediction calculation is needed to reproduce pointer event routing.
   const displayStubs = productSet
-    ? "\ncomputeFrameshiftProducts = () => __syntheticProducts;\nbuildCodonFrameRows = () => [];"
+    ? "\ncomputeProductPreview = () => __syntheticProducts;\nbuildCodonFrameRows = () => [];\nbuildViewFrameRows = () => [];"
     : "";
   return evaluate(workspaceCode + displayStubs, (name) => {
     if (name === "../lib/api") return api;
@@ -641,13 +641,27 @@ function nodeWithClass(tree, className) {
 function displayProducts(overrides = {}) {
   const shift = (value) => ({
     shift: value, upstream: "", downstream: "", fusion: "", stopMessage: "",
-    upstreamMeta: "", downstreamStart0: 60, downstreamEnd0: 100, hitStop: false,
+    upstreamMeta: "", downstreamStart0: 60, downstreamEnd0: 100, downstreamStartOriented0: 60, hitStop: false,
   });
   return {
     ready: true, message: "", strand: "+", orfStart0: 20, noShiftEnd0: 100,
     displayOrfStart0: 20, displayNoShiftEnd0: 100, slip0: 59,
+    sequenceLength: 120, frameStartOriented0: 20, suggestedBoundary1: null,
     noShiftAa: "", contextLabel: "mock", contextSource: null,
     byShift: { "-1": shift(-1), "1": shift(1) }, ...overrides,
+  };
+}
+
+// A one-piece gene over the whole mocked record, with the frame shifting after the codon ending at slip0.
+function withReading(products) {
+  const length = products.sequenceLength;
+  return {
+    ...products,
+    reading: {
+      transcript: { seq: "", oriented0: Int32Array.from({ length }, (_, index) => index), pieceStarts: [0], piecesEnd: length },
+      codingStart: products.frameStartOriented0, boundary: products.slip0 + 1, pieceCount: 1,
+      coverage: [{ start1: 1, end1: length }],
+    },
   };
 }
 
@@ -883,4 +897,224 @@ test("SVG sizing follows the mounted element and ignores notifications from repl
   assert.equal(Number(nodeWithClass(tree, "track-svg").props.viewBox.split(" ")[2]), 241);
   nodeWithClass(tree, "track-svg").props.ref(null);
   assert.equal(observers.at(-1).disconnected, true);
+});
+
+function findAllNodes(node, predicate, found = []) {
+  if (!node || typeof node !== "object") return found;
+  if (Array.isArray(node)) {
+    node.forEach((child) => findAllNodes(child, predicate, found));
+    return found;
+  }
+  if (predicate(node)) found.push(node);
+  return findAllNodes(node.props?.children, predicate, found);
+}
+
+test("an unavailable preview is titled as context and states its reason once", async () => {
+  const harness = hookHarness(resourceMock().fetchMock);
+  const rec = record({ top_peaks: [{ rank: 1, pos: 2, type: -1, source: "model" }] });
+  const tree = await harness.settle("FrameshiftPanel", panelProps(rec));
+  assert.equal(textOf(findNode(tree, (node) => node.type === "h2")), "Candidate Sequence Context");
+  assert.doesNotMatch(textOf(tree), /Frameshift Product Preview|Copy preview protein/);
+  assert.equal(textOf(tree).split("No upstream ORF found").length - 1, 1);
+  const fallbacks = findAllNodes(tree, (node) => node.type?.name === "SequenceBox").map((node) => node.props.fallback);
+  assert.deepEqual(fallbacks, Array(3).fill("Not available at this position."));
+});
+
+test("Reset restores both the returned position and the returned shift", async () => {
+  const moves = [], shifts = [];
+  const harness = hookHarness(resourceMock().fetchMock, { productSet: displayProducts() });
+  const rec = record({ length: 120, top_peaks: [{ rank: 1, pos: 60, type: 1, source: "model" }] });
+  const tree = await harness.settle("FrameshiftPanel", panelProps(rec, {
+    position: 63, shift: -1,
+    onPositionChange: (value) => moves.push(value), onShiftChange: (value) => shifts.push(value),
+  }));
+  findNode(tree, (node) => node.type === "button" && textOf(node).trim() === "Reset").props.onClick();
+  assert.deepEqual(moves, [60]);
+  assert.deepEqual(shifts, [1]);
+});
+
+test("a codon-end preview explains in plain words where the frame shifts", async () => {
+  const harness = hookHarness(resourceMock().fetchMock, {
+    productSet: withReading(displayProducts({ slip0: 62, insideCodonSite1: 61 })),
+  });
+  const rec = record({ length: 120, top_peaks: [{ rank: 1, pos: 61, type: -1, source: "model" }] });
+  const tree = await harness.settle("FrameshiftPanel", panelProps(rec, { position: 61 }));
+  // The mocked sequence is too short to name the codon's letters.
+  assert.match(textOf(tree), /Position 61 is the first letter of its codon\..*shifts after this codon\. The model's position does not change\./);
+  assert.doesNotMatch(textOf(tree), /junction|last base of the upstream codon/);
+  assert.equal(textOf(findNode(tree, (node) => node.type === "h2")), "Frameshift Product Preview");
+  assert.equal(findNode(tree, (node) => node.type === "button" && /^Preview at codon end/.test(textOf(node))), null);
+});
+
+test("at codon zoom with nothing to draw, the hint says why instead of asking to zoom in", async () => {
+  const harness = hookHarness(resourceMock().fetchMock, { productSet: displayProducts() });
+  const tree = await harness.settle("TrackPanel", panelProps(record({ length: 30 }), { position: 10 }));
+  const hint = textOf(nodeWithClass(tree, "track-codon-hint"));
+  // This mocked record has no annotation, so the wording names the ORF search.
+  assert.match(hint, /No open reading frame found here, so there are no codons to show\./);
+  assert.doesNotMatch(hint, /Zoom in to reveal|is elsewhere/);
+  // The rows carry the same reason instead of the selected site's bars and labels.
+  const productRows = findComponent(tree, "ProductRows");
+  assert.equal(productRows.props.emptyMessage, "No open reading frame found here, so there are no codons to show.");
+  const rendered = render(ui.ProductRows, productRows.props);
+  assert.match(rendered, /Reading frames in view/);
+  assert.match(rendered, /No open reading frame found here/);
+  assert.doesNotMatch(rendered, /Frameshift products|product-slip-line|product-minus/);
+  // The marker is in view here, so there is nothing to return to.
+  assert.equal(findNode(tree, (node) => node.type === "button" && textOf(node).trim() === "Go to site"), null);
+});
+
+test("rows that describe the genes in view are not labelled or decorated as a frameshift product", () => {
+  const props = { products: displayProducts(), selectedShift: -1, view: { start: 40, end: 80 }, trackRight: 984, showCodons: true };
+  const product = render(ui.ProductRows, props);
+  assert.match(product, /Frameshift products/);
+  assert.match(product, /product-slip-line/);
+  const frames = render(ui.ProductRows, { ...props, viewFrames: true });
+  assert.match(frames, /Reading frames in view/);
+  assert.doesNotMatch(frames, /Frameshift products|product-slip-line|product-minus|product-plus/);
+});
+
+test("codon rows on the minus strand say that they read right to left", () => {
+  const cell = (strand, start) => ({
+    key: `${strand}:${start}`, coordLabel: "", genomicStart1: start, genomicEnd1: start + 2, relativeLabel: "",
+    dna: "ATG", rna: "AUG", aa: "M", isSite: false, isTranslationStart: false, isStop: false, strand,
+  });
+  const props = (cells) => ({
+    rows: [{ key: "zero", label: "0 frame", detail: "", selected: false, siteCodonComplete: true, startLabel: "", endLabel: "", cells }],
+    view: { start: 1, end: 30 }, trackRight: 984, productsReady: true,
+  });
+  assert.doesNotMatch(render(ui.ZoomedCodonTrack, props([cell("+", 1)])), /right to left/);
+  assert.match(render(ui.ZoomedCodonTrack, props([cell("-", 1)])), /− strand: read these codons right to left/);
+  assert.match(render(ui.ZoomedCodonTrack, props([cell("+", 1), cell("-", 7)])), /each gene(&#x27;|')s strand/);
+  // A - strand codon outside the view does not trigger the note.
+  assert.doesNotMatch(render(ui.ZoomedCodonTrack, props([cell("+", 1), cell("-", 40)])), /right to left/);
+});
+
+test("the line where the frame changes carries a plain label without a coordinate", () => {
+  const props = { selectedShift: -1, view: { start: 40, end: 80 }, trackRight: 984, showCodons: false };
+  for (const products of [displayProducts({ slip0: 62 }), displayProducts({ slip0: 62, insideCodonSite1: 61 })]) {
+    const html = render(ui.ProductRows, { ...props, products });
+    assert.match(html, />frame shifts here</);
+    assert.doesNotMatch(html, /junction|site 6/);
+  }
+});
+
+test("track labels sit beside the line, inside bars only where they fit, and never under the badge", () => {
+  const base = { selectedShift: -1, trackRight: 984, showCodons: false, products: displayProducts({ slip0: 62 }) };
+  // Line in the middle of the view: the label reads to its right, and the wide shifted bars carry their names.
+  const middle = render(ui.ProductRows, { ...base, view: { start: 1, end: 120 } });
+  assert.match(middle, /text-anchor="start"[^>]*>frame shifts here</);
+  assert.match(middle, />frameshift -1</);
+  assert.match(middle, />frameshift \+1</);
+  // Line near the right edge: the label moves to the left of the line instead of being crossed by it.
+  const nearRight = render(ui.ProductRows, { ...base, view: { start: 1, end: 64 } });
+  assert.match(nearRight, /text-anchor="end"[^>]*>frame shifts here</);
+  // Zoomed far out: the bars are slivers, so no floating names, and no label would fit beside the badge.
+  const zoomedOut = render(ui.ProductRows, { ...base, view: { start: 1, end: 100000 } });
+  assert.doesNotMatch(zoomedOut, /frame shifts here|frameshift -1|frameshift \+1/);
+});
+
+function loadApi(fetchMock) {
+  const module = { exports: {} };
+  vm.runInNewContext(apiCode, {
+    module, exports: module.exports, require, process: { env: {} }, fetch: fetchMock, JSON,
+    window: { location: { hostname: "localhost", origin: "http://localhost:8000" } },
+  });
+  return module.exports;
+}
+
+test("request failures explain what went wrong instead of showing a browser or parser message", async () => {
+  const failure = async (fetchMock) => {
+    try {
+      await loadApi(fetchMock).apiJson("/api/jobs/x");
+    } catch (error) {
+      return { message: error.message, status: error.status };
+    }
+    throw new Error("expected the request to fail");
+  };
+  const offline = await failure(async () => { throw new TypeError("Failed to fetch"); });
+  assert.equal(offline.status, null);
+  assert.match(offline.message, /Could not reach the PRForm server/);
+  const proxyPage = await failure(async () => ({ ok: false, status: 502, text: async () => "<html>Bad gateway</html>" }));
+  assert.equal(proxyPage.status, 502);
+  assert.match(proxyPage.message, /could not complete the request \(HTTP 502\)/);
+  const garbled = await failure(async () => ({ ok: true, status: 200, text: async () => "<html>" }));
+  assert.match(garbled.message, /could not be read/);
+  const explained = await failure(async () => ({ ok: false, status: 404, text: async () => JSON.stringify({ detail: "Job not found." }) }));
+  assert.deepEqual(explained, { message: "Job not found.", status: 404 });
+  const validation = await failure(async () => ({ ok: false, status: 422, text: async () => JSON.stringify({ detail: [{ msg: "first problem" }, { msg: "second problem" }] }) }));
+  assert.equal(validation.message, "first problem; second problem");
+});
+
+test("the results page keeps checking after a brief outage but stops for a job that does not exist", async () => {
+  const scheduled = [];
+  const timers = { setTimeout: (callback, delay) => { scheduled.push({ callback, delay }); return scheduled.length; } };
+  let statusCalls = 0;
+  const harness = hookHarness(async (url) => {
+    const pathname = new URL(url).pathname;
+    if (pathname === "/api/jobs/brief-outage") {
+      statusCalls += 1;
+      if (statusCalls === 1) throw new TypeError("Failed to fetch");
+      return jsonResponse({ job_id: "brief-outage", status: "done", progress: 100, stage: "done", error_message: null });
+    }
+    if (pathname === "/api/jobs/brief-outage/results") {
+      return jsonResponse({ job_id: "brief-outage", options: {}, records: [record({ top_peaks: [] })], downloads: {}, warnings: [] });
+    }
+    throw new Error("Unexpected mocked URL: " + pathname);
+  }, { timers });
+  let tree = await harness.settle("ResultsWorkspace", { jobId: "brief-outage" });
+  assert.match(textOf(tree), /Could not reach the PRForm server.*Retrying automatically/);
+  assert.deepEqual(scheduled.map((entry) => entry.delay), [2000]);
+  scheduled[0].callback();
+  tree = await harness.settle("ResultsWorkspace", { jobId: "brief-outage" });
+  assert.doesNotMatch(textOf(tree), /Could not reach|Retrying/);
+  assert.match(textOf(tree), /Completed/);
+  assert.equal(statusCalls, 2);
+
+  const missingScheduled = [];
+  const missing = hookHarness(async () => ({ ok: false, status: 404, text: async () => JSON.stringify({ detail: "Job not found." }) }), {
+    timers: { setTimeout: (_callback, delay) => { missingScheduled.push(delay); return 1; } },
+  });
+  const missingTree = await missing.settle("ResultsWorkspace", { jobId: "no-such-job" });
+  assert.match(textOf(missingTree), /Job not found\./);
+  assert.doesNotMatch(textOf(missingTree), /Retrying/);
+  assert.deepEqual(missingScheduled, []);
+});
+
+test("renamed record names show as a neutral notice and do not count as an annotation warning", async () => {
+  const notice = { code: "records_renamed", message: "Some record names contained characters that cannot be used in links, so they were renamed: A/duck/1 → A_duck_1." };
+  const html = render(ui.JobWarnings, { warnings: [notice] });
+  assert.match(html, /class="notice" role="status"/);
+  assert.doesNotMatch(html, /role="alert"/);
+  const failure = { code: "annotation_failed", message: "Prokka annotation failed." };
+  const both = render(ui.JobWarnings, { warnings: [failure, notice], logUrl: "/api/jobs/x/annotation.log" });
+  assert.match(both, /role="alert"[^]*Prokka annotation failed[^]*Download annotation log/);
+  assert.match(both, /role="status"[^]*A_duck_1/);
+
+  const harness = hookHarness(async (url) => {
+    const pathname = new URL(url).pathname;
+    if (pathname === "/api/jobs/renamed") return jsonResponse({ job_id: "renamed", status: "done", progress: 100, stage: "done", error_message: null });
+    if (pathname === "/api/jobs/renamed/results") {
+      return jsonResponse({ job_id: "renamed", options: {}, records: [record({ top_peaks: [] })], downloads: {}, warnings: [notice] });
+    }
+    throw new Error("Unexpected mocked URL: " + pathname);
+  });
+  const tree = await harness.settle("ResultsWorkspace", { jobId: "renamed" });
+  assert.match(textOf(tree), /Completed/);
+  assert.doesNotMatch(textOf(tree), /annotation warning/);
+});
+
+test("gene names are drawn after the marker so the marker line never runs through them", async () => {
+  const harness = hookHarness(resourceMock().fetchMock, { productSet: displayProducts() });
+  const tree = await harness.settle("TrackPanel", panelProps(record({ length: 120 }), { position: 60 }));
+  const order = [];
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (node.props?.className === "selected-position-cursor") order.push("marker");
+    if (node.type?.name === "FeatureRows") order.push(`features:${node.props.layer ?? "glyphs"}`);
+    walk(node.props?.children);
+  };
+  walk(tree);
+  assert.deepEqual(order, ["features:glyphs", "marker", "features:labels"]);
 });

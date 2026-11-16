@@ -16,7 +16,7 @@ from prform_web.tasks import process_job
 
 
 class AnnotationJobOutcomeTests(unittest.TestCase):
-    def run_synthetic_job(self, root: Path, *, outcome="failure", requested=True, uploaded=False):
+    def run_synthetic_job(self, root: Path, *, outcome="failure", requested=True, uploaded=False, seed=None):
         output_dir = root / "synthetic-job"
         output_dir.mkdir()
         if uploaded:
@@ -54,7 +54,7 @@ class AnnotationJobOutcomeTests(unittest.TestCase):
             patch("prform_web.tasks.get_settings", return_value=SimpleNamespace(prokka_threads=1)),
             patch("prform_web.tasks.run_prform", side_effect=predict),
             patch("prform_web.tasks.run_prokka_annotation", side_effect=annotate) as annotation,
-            patch("prform_web.tasks.seed_prf_products"),
+            patch("prform_web.tasks.seed_prf_products", side_effect=seed),
             patch("prform_web.tasks.build_six_frame_json") as six_frame,
             patch("prform_web.tasks.LOGGER"),
         ):
@@ -94,6 +94,18 @@ class AnnotationJobOutcomeTests(unittest.TestCase):
                     self.assertIn("predictions.csv", archive.namelist())
                     self.assertIn("annotation.log", archive.namelist())
                     self.assertNotIn("annotation.gff", archive.namelist())
+
+    def test_bundle_contains_the_product_files_named_by_the_manifest(self):
+        def seed(_fasta, _gff, output_dir, *_args):
+            (output_dir / "products").mkdir()
+            (output_dir / "products" / "synthetic_9_products.faa").write_text(">synthetic placeholder\nM\n", encoding="utf-8")
+            (output_dir / "prf_products_manifest.json").write_text("{}", encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _job, output_dir = self.run_synthetic_job(Path(tmp), outcome="success", uploaded=True, seed=seed)
+            with zipfile.ZipFile(output_dir / "bundle.zip") as archive:
+                self.assertIn("prf_products_manifest.json", archive.namelist())
+                self.assertIn("products/synthetic_9_products.faa", archive.namelist())
 
     def test_success_disabled_and_uploaded_annotation_do_not_report_failure(self):
         for requested, uploaded in ((True, False), (False, False), (True, True)):

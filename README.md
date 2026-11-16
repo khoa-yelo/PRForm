@@ -247,6 +247,44 @@ in `error_message`. The results response also includes a `warnings` entry with
 and in the job ZIP. Successful, disabled, and supplied annotations have no
 failure warning. Existing job files are not rewritten by this change.
 
+## Reading frames and hypothetical fusion products
+
+A model's 1-based candidate position does not by itself establish a protein
+junction. The viewer uses CDS strand and GFF phase to establish the original
+reading frame. At an interior codon position it leaves the candidate unchanged
+and takes the preview junction from that codon's last base, stating both
+positions. A hypothetical fusion includes that complete upstream codon, then
+starts one nucleotide before or after the next original-frame codon start for
+-1 or +1, respectively. Browser and Python exports use this same convention.
+
+This is a conservative preview contract, not a universal claim about PRF
+mechanisms. Missing CDS phase and upstream stops leave the fusion unresolved;
+the viewer then shows reading-frame context. A gene annotated in several pieces
+(exons, or an annotated slippage such as ORF1ab) is joined in reading order
+where no one-piece CDS covers the position. Selecting a single piece is a local
+preview, not the complete joined protein. Product exports select their FASTA record
+explicitly, use a gene row only where no CDS covers the site, record
+`junction_site` next to `prf_site`, and are included in the job ZIP under
+`products/`. Existing saved exports are unchanged.
+
+See [the coordinate contract, primary references, and regression commands](docs/frameshift-coordinate-contract.md).
+The annotation rules are documented in the [GFF3 specification](https://github.com/The-Sequence-Ontology/Specifications/blob/master/gff3.md#description-of-the-format)
+and [NCBI's ribosomal-slippage guidance](https://www.ncbi.nlm.nih.gov/datasets/docs/v2/reference-docs/file-formats/annotation-files/about-ncbi-gff3/#ribosomal-slippage).
+
+## FASTA record IDs in web submissions
+
+Record IDs (the first word after `>`) appear in result links, so the web API
+replaces every character other than letters, digits, `.`, `_` and `-` with an
+underscore before validation and processing. For example,
+`hCoV-19/USA/CA-1/2020|EPI_ISL_402124` becomes
+`hCoV-19_USA_CA-1_2020_EPI_ISL_402124`. Header descriptions after the ID are
+preserved. Pasted, uploaded, and embedded FASTA use the same rule. Matching GFF
+sequence IDs, `##sequence-region` directives, and embedded FASTA headers are
+updated together; GFF attributes are preserved. The results page lists each
+renamed record with its submitted name, and the job ZIP includes the list as
+`renamed_records.json`. Two IDs that would become identical are rejected with
+a message naming both.
+
 ## Synthetic output-contract checks
 
 Maintained tests stay in the repository for development and CI. The backend

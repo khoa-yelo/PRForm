@@ -1329,6 +1329,11 @@ th {
   stroke: #000000;
 }
 
+/* Gene names sit above the marker line but never take its clicks or drags. */
+.feature-label-layer {
+  pointer-events: none;
+}
+
 .feature-label {
   fill: #26323d;
   font-size: 9px;
@@ -1716,6 +1721,37 @@ th {
   fill: var(--prf-marker);
 }
 
+/* The gap between two pieces of a split gene, such as an intron. */
+.product-intron {
+  stroke: #4b5b68;
+  stroke-dasharray: 4 3;
+  stroke-width: 2;
+}
+
+/* A white halo keeps track labels readable over bars and axis lines. */
+.product-slip-label,
+.product-scale-label,
+.product-bar-label {
+  paint-order: stroke fill;
+  stroke: rgba(255, 255, 255, 0.92);
+  stroke-linejoin: round;
+  stroke-width: 3px;
+}
+
+/* Inside a coloured bar, plain text in the contrasting colour reads better than a halo. */
+.product-bar-label.inside-minus,
+.product-bar-label.inside-plus {
+  stroke: none;
+}
+
+.product-bar-label.inside-minus {
+  fill: #ffffff;
+}
+
+.product-bar-label.inside-plus {
+  fill: #26323d;
+}
+
 .product-scale-label {
   fill: var(--muted);
   font-weight: 500;
@@ -1974,6 +2010,20 @@ code {
   color: var(--accent-strong);
   padding: 8px 10px;
   text-decoration: none;
+}
+
+.notice {
+  background: #f1f6fb;
+  border: 1px solid #cddcea;
+  border-radius: 6px;
+  color: #2b4257;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+}
+
+.notice p {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .alert {

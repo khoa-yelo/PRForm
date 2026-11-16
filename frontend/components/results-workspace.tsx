@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { PointerEvent, ReactNode, WheelEvent as ReactWheelEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { apiJson, apiUrl, JobStatus, JobWarning, Peak, RecordResult, ResultsPayload } from "../lib/api";
+import { ApiError, apiJson, apiUrl, JobStatus, JobWarning, Peak, RecordResult, ResultsPayload } from "../lib/api";
 
 const MAX_SITE_SCORE_LABEL = "Maximum per-position P(PRF)";
 const MAX_SITE_SCORE_DESCRIPTION = "Largest P(-1) + P(+1) at a single position in the displayed model tracks. This is not a calibrated whole-sequence probability.";
@@ -65,8 +65,11 @@ type AnnotationFeature = {
   type: string;
   start: number;
   end: number;
-  contextStart?: number;
-  contextEnd?: number;
+  phase: number;
+  phaseKnown: boolean;
+  segmentCount?: number;
+  /** Every piece of a gene split across several GFF rows, in reading order. */
+  pieces?: FeaturePiece[];
   displayStart?: number;
   displayEnd?: number;
   strand: "+" | "-" | ".";
@@ -78,11 +81,43 @@ type AnnotationFeature = {
   continuesRight: boolean;
 };
 
-type ProductContext = {
-  start0: number;
-  end0: number;
+type FeaturePiece = {
+  start: number;
+  end: number;
+  phase: number;
+  phaseKnown: boolean;
+};
+
+/**
+ * A gene's pieces joined in reading order (most genes have one piece), followed
+ * by the genome after its last piece. `oriented0[t]` is the oriented genome
+ * index of letter `t`; a base shared by two pieces appears twice.
+ */
+type ReadingTranscript = {
+  seq: string;
+  oriented0: Int32Array;
+  /** Index where each piece starts. */
+  pieceStarts: number[];
+  piecesEnd: number;
+};
+
+/** What a preview reads: a gene in its own orientation, or an ORF found without annotation. */
+type ReadingContext = {
+  strand: "+" | "-";
+  /** The gene's pieces in reading order. */
+  pieces: FeaturePiece[];
   label: string;
   source: "annotation" | "orf-search";
+};
+
+type ProductReading = {
+  transcript: ReadingTranscript;
+  codingStart: number;
+  /** Transcript index just after the codon after which the frame shifts. */
+  boundary: number;
+  pieceCount: number;
+  /** Genome intervals the transcript covers (1-based, inclusive), for drawing bars only over pieces. */
+  coverage: Array<{ start1: number; end1: number }>;
 };
 
 type ProductContextOption = {
@@ -152,6 +187,7 @@ type ShiftProduct = {
   fusion: string;
   stopMessage: string;
   upstreamMeta: string;
+  downstreamStartOriented0: number;
   downstreamStart0: number;
   downstreamEnd0: number;
   hitStop: boolean;
@@ -166,9 +202,16 @@ type ProductSet = {
   displayOrfStart0: number;
   displayNoShiftEnd0: number;
   slip0: number;
+  sequenceLength: number;
+  frameStartOriented0: number | null;
+  suggestedBoundary1: number | null;
+  /** The selected position, when it is inside a codon and slip0 is that codon's last base instead. */
+  insideCodonSite1?: number;
+  /** The gene the product was read along; set on every built product. */
+  reading?: ProductReading;
   noShiftAa: string;
   contextLabel: string;
-  contextSource: ProductContext["source"] | null;
+  contextSource: ReadingContext["source"] | null;
   byShift: Record<-1 | 1, ShiftProduct>;
 };
 
@@ -189,6 +232,8 @@ type CodonCell = {
   isSite: boolean;
   isTranslationStart: boolean;
   isStop: boolean;
+  /** Strand the codon is read on; a - strand codon reads right to left on screen. */
+  strand?: "+" | "-";
 };
 
 type CodonFrameRow = {
@@ -278,10 +323,14 @@ const TOOLTIP_PADDING_Y = 10;
 const TOOLTIP_LINE_HEIGHT = 20;
 const TOOLTIP_CHAR_WIDTH = 7.2;
 const ROW_LABEL_X = (REGION_LEFT + TRACK_LEFT) / 2;
+const PRODUCTS_BADGE_RIGHT = 78 + 170;
+const PRODUCT_LABEL_GAP = 8;
+const PRODUCT_LABEL_CHAR_WIDTH = 7;
+const SLIP_LABEL_TEXT = "frame shifts here";
 const FEATURE_LABEL_GAP = 14;
 const FEATURE_LABEL_CHAR_WIDTH = 5.8;
 const FEATURE_LABEL_PADDING = 10;
-const POSITION_STEP_NT = 3;
+const POSITION_STEP_NT = 1;
 const AUTO_PRODUCT_CONTEXT_KEY = "auto";
 const MIN_ZOOM_WINDOW_NT = 60;
 const MIN_SIX_FRAME_ORF_NT = 75;
@@ -324,10 +373,12 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
     setSelectedFeature(null);
     setSelectedBlock(null);
 
+    let failures = 0;
     const poll = async () => {
       try {
         const next = await apiJson<JobStatus>(`/api/jobs/${jobId}`);
         if (cancelled) return;
+        failures = 0;
         setStatus(next);
         setError(next.status === "done" ? null : next.error_message);
         if (next.status === "done") {
@@ -339,7 +390,17 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
         pollCount += 1;
         timeout = window.setTimeout(poll, pollCount < 30 ? 2000 : 5000);
       } catch (caught) {
-        if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not load job status.");
+        if (cancelled) return;
+        const message = caught instanceof ApiError || caught instanceof Error ? caught.message : "Could not load job status.";
+        // A bad, missing or expired job will not come back; anything else may be a brief outage.
+        const httpStatus = caught instanceof ApiError ? caught.status : null;
+        if (httpStatus === 400 || httpStatus === 404 || httpStatus === 410) {
+          setError(message);
+          return;
+        }
+        failures += 1;
+        setError(`${message} Retrying automatically…`);
+        timeout = window.setTimeout(poll, Math.min(15000, 2000 * 2 ** (failures - 1)));
       }
     };
     poll();
@@ -359,7 +420,7 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
       : []
   );
   const statusLabel = !status ? "Loading job" : status.status === "done"
-    ? (warnings.length ? "Completed with annotation warning" : "Completed")
+    ? (warnings.some((warning) => warning.code === "annotation_failed") ? "Completed with annotation warning" : "Completed")
     : `${status.stage} (${status.status})`;
 
   useEffect(() => {
@@ -466,12 +527,24 @@ export function ResultsWorkspace({ jobId }: { jobId: string }) {
 }
 
 function JobWarnings({ warnings, logUrl }: { warnings: JobWarning[]; logUrl?: string }) {
+  // Renamed record names are information, not a failure, so they get a neutral box.
+  const notices = warnings.filter((warning) => warning.code === "records_renamed");
+  const problems = warnings.filter((warning) => warning.code !== "records_renamed");
   if (!warnings.length) return null;
   return (
-    <div className="alert" role="alert">
-      {warnings.map((warning, index) => <p key={`${warning.code}:${index}`}>{warning.message}</p>)}
-      {logUrl ? <a href={apiUrl(logUrl)}>Download annotation log</a> : null}
-    </div>
+    <>
+      {problems.length ? (
+        <div className="alert" role="alert">
+          {problems.map((warning, index) => <p key={`${warning.code}:${index}`}>{warning.message}</p>)}
+          {logUrl ? <a href={apiUrl(logUrl)}>Download annotation log</a> : null}
+        </div>
+      ) : null}
+      {notices.length ? (
+        <div className="notice" role="status">
+          {notices.map((warning, index) => <p key={`${warning.code}:${index}`}>{warning.message}</p>)}
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -830,15 +903,15 @@ function TrackPanel({
     [activeSixFrame, view, trackRight]
   );
   const visibleFeatures = useMemo(
-    () => buildVisibleFeatures(features, record.accession_id, view, trackRight),
-    [features, record.accession_id, view, trackRight]
+    () => buildVisibleFeatures(features, record.accession_id, view, trackRight, record.length),
+    [features, record.accession_id, record.length, view, trackRight]
   );
   const productContextOptions = useMemo(
     () => productContextOptionsAtPosition(features, record.accession_id, position, record.strand ?? "+"),
     [features, record.accession_id, position, record.strand]
   );
   const productRows = useMemo(
-    () => computeFrameshiftProducts(
+    () => computeProductPreview(
       sequence,
       position,
       1000,
@@ -850,13 +923,31 @@ function TrackPanel({
     [sequence, position, features, record.accession_id, productContextKey, record.strand]
   );
   const codonZoomActive = view.end - view.start + 1 <= codonCapacity;
-  const inlineCodonRows = useMemo(
+  const siteCodonRows = useMemo(
     () => codonZoomActive && sequenceState === "ready"
       ? buildCodonFrameRows(sequence, productRows, shift, position, record.strand ?? "+", view)
       : [],
     [codonZoomActive, sequenceState, sequence, productRows, shift, position, record.strand, view]
   );
+  // The selected site's rows apply where its product, or the site itself, is on screen.
+  const siteRowsApply = siteCodonRows.length > 0 && (productRows.ready || markerInView);
+  const viewFrameRows = useMemo(
+    () => codonZoomActive && sequenceState === "ready" && !siteRowsApply
+      ? buildViewFrameRows(sequence, features, record.accession_id, view, record.strand ?? "+")
+      : [],
+    [codonZoomActive, sequenceState, siteRowsApply, sequence, features, record.accession_id, view, record.strand]
+  );
+  const showingViewFrames = viewFrameRows.length > 0;
+  const inlineCodonRows = siteRowsApply ? siteCodonRows : viewFrameRows;
   const showInlineCodons = inlineCodonRows.length > 0;
+  const recordIsAnnotated = featuresForRecord(features, record.accession_id).some((feature) => isCodingFeature(feature));
+  const viewFramesNote = recordIsAnnotated
+    ? "Showing the reading frames of the genes in this view."
+    : "No annotation: showing the frames of the open reading frame found here.";
+  const noCodonsNote = recordIsAnnotated
+    ? "No gene in this view, so there are no codons to show."
+    : "No open reading frame found here, so there are no codons to show.";
+  const emptyCodonView = codonZoomActive && sequenceState === "ready" && !showInlineCodons;
 
   function stopMarkerAutoPan() {
     if (markerAutoPanRef.current !== null) {
@@ -1032,9 +1123,18 @@ function TrackPanel({
             view {view.start.toLocaleString()}-{view.end.toLocaleString()} / genome {record.length.toLocaleString()} nt
             {showWinningStrand ? ` · selected strand ${record.strand ?? "unspecified"}` : ""}
           </span>
-          {sequenceState === "ready" && !showInlineCodons ? (
-            <span className="track-codon-hint">Zoom in to reveal aligned DNA / protein</span>
-          ) : null}
+          {sequenceState !== "ready" || siteRowsApply ? null : (
+            <span className="track-codon-hint">
+              {!codonZoomActive
+                ? "Zoom in to reveal aligned DNA / protein"
+                : showingViewFrames
+                  ? `${viewFramesNote}${markerInView ? "" : ` The selected site (${position.toLocaleString()}) is elsewhere; click the track to preview a frameshift here.`}`
+                  : `${noCodonsNote}${markerInView ? "" : ` The selected site (${position.toLocaleString()}) is elsewhere.`}`}
+            </span>
+          )}
+          {markerInView ? null : (
+            <button type="button" onClick={() => setView(centerViewOnPosition(position, view, record.length))}>Go to site</button>
+          )}
           <button type="button" onClick={() => setView(zoomView(view, record.length, 0.65, position, minimumZoomWindow))}>Zoom in</button>
           <button type="button" onClick={() => setView(zoomView(view, record.length, 1.45, position, minimumZoomWindow))}>Zoom out</button>
           <button type="button" onClick={() => setView({ start: 1, end: record.length })}>Reset view</button>
@@ -1254,13 +1354,15 @@ function TrackPanel({
           view={view}
           trackRight={trackRight}
           showCodons={showInlineCodons}
+          viewFrames={showingViewFrames}
+          emptyMessage={emptyCodonView ? noCodonsNote : null}
         />
         {showInlineCodons ? (
           <ZoomedCodonTrack
             rows={inlineCodonRows}
             view={view}
             trackRight={trackRight}
-            productsReady={productRows.ready}
+            productsReady={productRows.ready && !showingViewFrames}
           />
         ) : null}
 
@@ -1310,6 +1412,12 @@ function TrackPanel({
             <line x1={markerX - 4} y1="18" x2={markerX + 4} y2="18" className="marker-grip" />
           </g>
         ) : null}
+        <FeatureRows
+          features={visibleFeatures}
+          message={featureMessage}
+          trackRight={trackRight}
+          layer="labels"
+        />
 
         <g className="six-frame-track">
           <g className="track-label-badge track-section-badge" aria-hidden="true">
@@ -1694,7 +1802,7 @@ function ProteinInspector({
 
   const { feature } = selection;
   const ntSequence = featureSequence(feature, sequence);
-  const aaSequence = ntSequence ? translate(ntSequence, false) : "";
+  const aaSequence = ntSequence && feature.phaseKnown ? translate(ntSequence.slice(feature.phase), false) : "";
 
   return (
     <aside className="protein-inspector" aria-label="Selected protein feature">
@@ -1703,7 +1811,7 @@ function ProteinInspector({
           <p className="eyebrow">Selected Protein</p>
           <h3>{featureTrackName(feature)}</h3>
           <p className="protein-inspector-subtitle">
-            {feature.type}, {feature.strand} strand, frame {featureReadingFrameLabel(feature)}
+            {feature.type}, {feature.strand} strand, frame {featureReadingFrameLabel(feature, sequence.length)}
           </p>
         </div>
         <button type="button" onClick={onClose}>Close</button>
@@ -1836,10 +1944,13 @@ function FeatureRows({
   features,
   message,
   trackRight,
+  layer = "glyphs",
 }: {
   features: VisibleAnnotationFeature[];
   message: string | null;
   trackRight: number;
+  /** Names are drawn in their own layer, above the marker line, so the line never runs through them. */
+  layer?: "glyphs" | "labels";
 }) {
   const rows: Array<{ row: VisibleAnnotationFeature["row"]; label: string; y: number }> = [
     { row: "+", label: "+ strand", y: FEATURE_PLUS_AXIS_Y },
@@ -1852,6 +1963,16 @@ function FeatureRows({
     || featureDisplayStart(a) - featureDisplayStart(b)
     || featureDisplayEnd(a) - featureDisplayEnd(b)
   ));
+
+  if (layer === "labels") {
+    return (
+      <g className="feature-label-layer" aria-hidden="true">
+        {drawFeatures.map((feature, index) => (
+          <FeatureLabel key={`${feature.seqid}-${feature.start}-${feature.end}-${feature.type}-label-${index}`} feature={feature} />
+        ))}
+      </g>
+    );
+  }
 
   return (
     <g className="feature-track">
@@ -1866,9 +1987,6 @@ function FeatureRows({
       ) : null}
       {drawFeatures.map((feature, index) => (
         <FeatureGlyph key={`${feature.seqid}-${feature.start}-${feature.end}-${feature.type}-${index}`} feature={feature} />
-      ))}
-      {drawFeatures.map((feature, index) => (
-        <FeatureLabel key={`${feature.seqid}-${feature.start}-${feature.end}-${feature.type}-label-${index}`} feature={feature} />
       ))}
     </g>
   );
@@ -2043,10 +2161,11 @@ function visibleFeatureLabel(feature: VisibleAnnotationFeature) {
   const fullName = featureTrackName(feature);
   const availableWidth = Math.max(0, feature.width - FEATURE_LABEL_PADDING);
 
-  if (feature.width < 130 && label) {
-    return fitFeatureLabelToWidth(label, availableWidth);
-  }
-  return fitFeatureLabelToWidth(fullName, availableWidth);
+  const fitted = feature.width < 130 && label
+    ? fitFeatureLabelToWidth(label, availableWidth)
+    : fitFeatureLabelToWidth(fullName, availableWidth);
+  // A name cut to a few letters ("W...") says nothing; leave that bar unlabelled.
+  return fitted.endsWith("...") && fitted.length < 9 ? "" : fitted;
 }
 
 function featureTrackName(feature: Pick<AnnotationFeature, "label" | "product" | "type">) {
@@ -2151,7 +2270,7 @@ function FrameshiftPanel({
   }, [record.annotations.annotation_url, record.accession_id]);
 
   const products = useMemo(
-    () => computeFrameshiftProducts(
+    () => computeProductPreview(
       sequence,
       position,
       windowNt,
@@ -2167,6 +2286,9 @@ function FrameshiftPanel({
   const productMessage = sequenceState === "unavailable"
     ? "The input sequence could not be loaded. Refresh the page to retry."
     : products.message;
+  // With the sequence loaded, the reason is stated once above the product cards.
+  const previewUnavailable = sequenceState === "ready" && !products.ready;
+  const cardFallback = previewUnavailable ? "Not available at this position." : productMessage;
 
   useEffect(() => {
     return () => {
@@ -2208,8 +2330,8 @@ function FrameshiftPanel({
   return (
     <section className="panel-block">
       <div className="panel-header">
-        <h2>{exploratoryProduct ? "Candidate Sequence Context" : "Frameshift Product Preview"}</h2>
-        {exploratoryProduct ? null : (
+        <h2>{exploratoryProduct || previewUnavailable ? "Candidate Sequence Context" : "Frameshift Product Preview"}</h2>
+        {exploratoryProduct || previewUnavailable ? null : (
           <button type="button" className={copyAck ? "action-confirmed" : ""} onClick={copyFusion} disabled={!product.fusion}>
             {copyAck ? "Copied" : "Copy preview protein"}
           </button>
@@ -2223,6 +2345,16 @@ function FrameshiftPanel({
             : `Candidate #${peak.rank}: ${peakPredictionSummary(peak)}. `}
         Translations are previews for the selected position and shift. Moving the marker or changing the shift does not change the returned call or its probabilities.
       </p>
+      {products.ready ? (
+        <p className="helper-text">{shiftCodonSentence(sequence, products)}</p>
+      ) : sequenceState === "ready" ? (
+        <p className="helper-text" role="status">{products.message}</p>
+      ) : null}
+      {products.suggestedBoundary1 !== null ? (
+        <button type="button" className="secondary-button" onClick={() => onPositionChange(products.suggestedBoundary1!)}>
+          Preview at codon end {products.suggestedBoundary1}
+        </button>
+      ) : null}
       {sequenceState === "ready" && !products.ready ? (
         <p className="helper-text" role="status">The original sequence is loaded. Protein context is unavailable at this position.</p>
       ) : null}
@@ -2250,7 +2382,15 @@ function FrameshiftPanel({
           ORF search nt
           <input type="number" min="90" max="5000" value={windowNt} onWheel={blurNumberInputOnWheel} onChange={(event) => setWindowNt(Number(event.target.value))} />
         </label>
-        <button type="button" onClick={() => onPositionChange(peak.pos)}>Reset</button>
+        <button
+          type="button"
+          onClick={() => {
+            onPositionChange(peak.pos);
+            onShiftChange(peak.type === 1 ? 1 : -1);
+          }}
+        >
+          Reset
+        </button>
       </div>
       <div className="product-grid">
         <div className="product-card">
@@ -2260,7 +2400,7 @@ function FrameshiftPanel({
           </div>
           <SequenceBox
             value={product.upstream}
-            fallback={productMessage}
+            fallback={cardFallback}
             className="upstream-sequence"
             showCopyButton={false}
           />
@@ -2273,7 +2413,7 @@ function FrameshiftPanel({
           </div>
           <SequenceBox
             value={product.downstream}
-            fallback={products.ready ? "No downstream amino acids translated." : productMessage}
+            fallback={products.ready ? "No downstream amino acids translated." : cardFallback}
             className={shift === -1 ? "minus-sequence" : "plus-sequence"}
             showCopyButton={false}
           />
@@ -2296,7 +2436,7 @@ function FrameshiftPanel({
           </div>
           <SequenceBox
             value={product.fusion ? product.fusion.replace("|", "") : ""}
-            fallback={productMessage}
+            fallback={cardFallback}
             className={product.fusion ? "" : "fusion-sequence-box"}
             showCopyButton={false}
           >
@@ -2328,6 +2468,44 @@ function FrameshiftPanel({
   );
 }
 
+// Names, in plain words, the codon after which the frame shifts. It is the
+// highlighted codon in the zoomed rows, so the sentence can be checked on screen.
+function shiftCodonSentence(sequence: string, products: ProductSet) {
+  const site1 = products.insideCodonSite1 ?? products.slip0 + 1;
+  const { codon, positions } = shiftCodon(sequence, products);
+  const letter = positions.indexOf(site1) + 1;
+  const where = letter === 3 ? "last" : letter === 2 ? "second" : "first";
+  const codonText = codon.length === 3 ? `codon ${codon} (${codonPositionsText(positions)})` : "its codon";
+  return letter === 3
+    ? `Position ${site1.toLocaleString()} is the last letter of ${codonText}, so the frame shifts right after this codon.`
+    : `Position ${site1.toLocaleString()} is the ${where} letter of ${codonText}. A frame can only shift between codons, so it shifts after this codon. The model's position does not change.`;
+}
+
+// The codon after which the frame shifts, with its three genome positions in reading order.
+function shiftCodon(sequence: string, products: ProductSet): { codon: string; positions: number[] } {
+  if (!products.reading) return { codon: "", positions: [] };
+  const { transcript, boundary } = products.reading;
+  const positions = [boundary - 3, boundary - 2, boundary - 1].map((index) => (
+    products.strand === "-" ? sequence.length - transcript.oriented0[index] : transcript.oriented0[index] + 1
+  ));
+  return { codon: transcript.seq.slice(boundary - 3, boundary), positions };
+}
+
+// "7–9" for a codon in one place, "50–51 + 740" for one split across two pieces.
+function codonPositionsText(positions: number[]) {
+  const runs: number[][] = [];
+  for (const position of positions) {
+    const run = runs[runs.length - 1];
+    if (run && Math.abs(position - run[run.length - 1]) === 1) run.push(position);
+    else runs.push([position]);
+  }
+  return runs.map((run) => {
+    const low = Math.min(...run);
+    const high = Math.max(...run);
+    return low === high ? low.toLocaleString() : `${low.toLocaleString()}–${high.toLocaleString()}`;
+  }).join(" + ");
+}
+
 function ZoomedCodonTrack({
   rows,
   view,
@@ -2346,7 +2524,14 @@ function ZoomedCodonTrack({
       : PRODUCT_ROW_NO_AXIS_Y;
   const caption = productsReady
     ? "Zoomed codons: DNA / protein"
-    : "No upstream ORF: sequence-relative DNA / protein";
+    : "Reading frames only: no frameshift product is built here";
+  // Codons sit at their genomic position, so a - strand gene is read right to left.
+  const strands = new Set(rows.flatMap((row) => row.cells)
+    .filter((cell) => cell.genomicStart1 >= view.start && cell.genomicEnd1 <= view.end)
+    .map((cell) => cell.strand));
+  const directionNote = !strands.has("-") ? null
+    : strands.has("+") ? "Codons follow each gene's strand: − strand genes read right to left"
+      : "− strand: read these codons right to left";
 
   return (
     <g
@@ -2356,6 +2541,11 @@ function ZoomedCodonTrack({
       aria-label="Zoomed DNA and protein codons inside frameshift tracks"
     >
       <title>{caption}</title>
+      {directionNote ? (
+        <text x={trackRight - 6} y={PRODUCTS_BADGE_TEXT_Y} textAnchor="end" className="product-scale-label codon-direction-note">
+          ← {directionNote}
+        </text>
+      ) : null}
       {rows.map((row) => (
         <g key={row.key} className={row.selected ? "zoomed-codon-row selected" : "zoomed-codon-row"}>
           <title>{`${row.label}: ${row.detail}`}</title>
@@ -2393,33 +2583,74 @@ function ProductRows({
   view,
   trackRight,
   showCodons,
+  viewFrames = false,
+  emptyMessage = null,
 }: {
   products: ProductSet;
   selectedShift: -1 | 1;
   view: ViewWindow;
   trackRight: number;
   showCodons: boolean;
+  /** The codon rows describe the genes in view, not the selected site's product. */
+  viewFrames?: boolean;
+  /** Shown in place of the selected site's bars when a codon-level view has nothing to draw. */
+  emptyMessage?: string | null;
 }) {
+  // A bar is drawn only over the gene's pieces, joined by a thin line across each gap.
+  const coverage = products.reading?.coverage ?? [{ start1: 1, end1: products.sequenceLength }];
   const drawSegment = (start0: number, end0: number, y: number, className: string, key: string, rx = 3) => {
+    if (end0 <= start0) return null;
     const start1 = start0 + 1;
     const end1 = Math.max(start1, end0);
     if (end1 < view.start || start1 > view.end) return null;
-    const bounds = projectTrackInterval(start1, end1, view, trackRight);
-    return <rect key={key} x={bounds.x} y={y} width={bounds.width} height={PRODUCT_ROW_HEIGHT} rx={rx} className={className} />;
+    const pieces = coverage
+      .map((piece) => ({ start1: Math.max(piece.start1, start1), end1: Math.min(piece.end1, end1) }))
+      .filter((piece) => piece.start1 <= piece.end1);
+    return (
+      <g key={key}>
+        {pieces.slice(1).map((piece, index) => {
+          const gapStart = spanEndToX(pieces[index].end1, view, trackRight);
+          const gapEnd = spanStartToX(piece.start1, view, trackRight);
+          return (
+            <line key={`gap-${index}`} x1={clamp(gapStart, TRACK_LEFT, trackRight)} x2={clamp(gapEnd, TRACK_LEFT, trackRight)}
+              y1={y + PRODUCT_ROW_HEIGHT / 2} y2={y + PRODUCT_ROW_HEIGHT / 2} className="product-intron" />
+          );
+        })}
+        {pieces.map((piece, index) => {
+          const bounds = projectTrackInterval(piece.start1, piece.end1, view, trackRight);
+          return <rect key={index} x={bounds.x} y={y} width={bounds.width} height={PRODUCT_ROW_HEIGHT} rx={rx} className={className} />;
+        })}
+      </g>
+    );
   };
 
   const slipX = products.ready ? positionToX(products.slip0 + 1, view, trackRight) : null;
+  const slipInView = slipX !== null && slipX >= TRACK_LEFT && slipX <= trackRight;
   const upstreamSpan = products.ready ? productUpstreamSpan(products) : null;
   const minusDownstreamSpan = products.ready ? productDisplayDownstreamSpan(products, products.byShift[-1]) : null;
   const plusDownstreamSpan = products.ready ? productDisplayDownstreamSpan(products, products.byShift[1]) : null;
   const rowClass = (shift: -1 | 1) => shift === selectedShift ? "selected-product-row" : "";
   const labelClass = (shift: -1 | 1) => shift === selectedShift ? "product-bar-label selected-product-label" : "product-bar-label";
+  const slipLabel = slipInView && slipX !== null && !showCodons ? sideLabelPlacement(slipX, SLIP_LABEL_TEXT, trackRight) : null;
+  // A row's label sits inside its shifted bar, and only when the bar can hold it;
+  // the row names on the left already identify each row.
+  const barLabel = (span: ProductSpan | null, axisY: number, shift: -1 | 1) => {
+    if (!span || showCodons) return null;
+    const bounds = projectTrackInterval(span.start0 + 1, span.end0, view, trackRight);
+    const text = frameshiftShiftLabel(shift);
+    if (bounds.width < text.length * PRODUCT_LABEL_CHAR_WIDTH + 2 * PRODUCT_LABEL_GAP) return null;
+    return (
+      <text x={bounds.x + PRODUCT_LABEL_GAP} y={axisY + 5} className={`${labelClass(shift)} ${shift === -1 ? "inside-minus" : "inside-plus"}`}>
+        {text}
+      </text>
+    );
+  };
 
   return (
     <g className="product-rows-track">
       <g className="track-label-badge product-section-badge" aria-hidden="true">
         <rect x="78" y={PRODUCTS_BADGE_Y} width="170" height="26" rx="7" />
-        <text x="92" y={PRODUCTS_BADGE_TEXT_Y}>Frameshift products</text>
+        <text x="92" y={PRODUCTS_BADGE_TEXT_Y}>{viewFrames || emptyMessage ? "Reading frames in view" : products.ready ? "Frameshift products" : "Reading-frame context"}</text>
       </g>
       <line x1={TRACK_LEFT} y1={PRODUCT_ROW_NO_AXIS_Y} x2={trackRight} y2={PRODUCT_ROW_NO_AXIS_Y} className="product-axis" />
       <line x1={TRACK_LEFT} y1={PRODUCT_ROW_MINUS_AXIS_Y} x2={trackRight} y2={PRODUCT_ROW_MINUS_AXIS_Y} className="product-axis" />
@@ -2427,39 +2658,48 @@ function ProductRows({
       <text x={ROW_LABEL_X} y={PRODUCT_ROW_NO_AXIS_Y + 4} textAnchor="middle" className="product-row-label">0</text>
       <text x={ROW_LABEL_X} y={PRODUCT_ROW_MINUS_AXIS_Y + 4} textAnchor="middle" className="product-row-label">-1</text>
       <text x={ROW_LABEL_X} y={PRODUCT_ROW_PLUS_AXIS_Y + 4} textAnchor="middle" className="product-row-label">+1</text>
-      {products.ready && slipX !== null ? (
+      {viewFrames ? null : emptyMessage ? (
+        <text x={TRACK_LEFT + 12} y={PRODUCT_ROW_MINUS_AXIS_Y + 4} className="product-scale-label">{emptyMessage}</text>
+      ) : products.ready && slipX !== null ? (
         <>
-          <line x1={slipX} y1={PRODUCT_SLIP_TOP} x2={slipX} y2={PRODUCT_SLIP_BOTTOM} className="product-slip-line" />
-          {!showCodons ? (
-            <text x={clamp(slipX + 8, TRACK_LEFT + 4, trackRight - 80)} y={PRODUCTS_BADGE_TEXT_Y} className="product-slip-label">
-              site {products.slip0 + 1}
+          {slipInView ? <line x1={slipX} y1={PRODUCT_SLIP_TOP} x2={slipX} y2={PRODUCT_SLIP_BOTTOM} className="product-slip-line" /> : null}
+          {slipLabel ? (
+            // The line marks where the frame changes; the marker above stays on the model's position.
+            <text x={slipLabel.x} y={PRODUCTS_BADGE_TEXT_Y} textAnchor={slipLabel.anchor} className="product-slip-label">
+              {SLIP_LABEL_TEXT}
             </text>
           ) : null}
           {drawSegment(products.displayOrfStart0, products.displayNoShiftEnd0, PRODUCT_ROW_NO_Y, "product-bar product-no-shift", "no-shift")}
           <g className={rowClass(-1)}>
             {upstreamSpan ? drawProductSegment(drawSegment, upstreamSpan, PRODUCT_ROW_MINUS_Y, "product-bar product-upstream", "minus-upstream", 0) : null}
             {minusDownstreamSpan ? drawProductSegment(drawSegment, minusDownstreamSpan, PRODUCT_ROW_MINUS_Y, "product-bar product-minus", "minus-downstream", 0) : null}
-            {!showCodons ? (
-              <text x={clamp(slipX + 10, TRACK_LEFT + 4, trackRight - 160)} y={PRODUCT_ROW_MINUS_AXIS_Y + 5} className={labelClass(-1)}>
-                {frameshiftShiftLabel(-1)}
-              </text>
-            ) : null}
+            {barLabel(minusDownstreamSpan, PRODUCT_ROW_MINUS_AXIS_Y, -1)}
           </g>
           <g className={rowClass(1)}>
             {upstreamSpan ? drawProductSegment(drawSegment, upstreamSpan, PRODUCT_ROW_PLUS_Y, "product-bar product-upstream", "plus-upstream", 0) : null}
             {plusDownstreamSpan ? drawProductSegment(drawSegment, plusDownstreamSpan, PRODUCT_ROW_PLUS_Y, "product-bar product-plus", "plus-downstream", 0) : null}
-            {!showCodons ? (
-              <text x={clamp(slipX + 10, TRACK_LEFT + 4, trackRight - 160)} y={PRODUCT_ROW_PLUS_AXIS_Y + 5} className={labelClass(1)}>
-                {frameshiftShiftLabel(1)}
-              </text>
-            ) : null}
+            {barLabel(plusDownstreamSpan, PRODUCT_ROW_PLUS_AXIS_Y, 1)}
           </g>
         </>
       ) : !showCodons ? (
-        <text x="278" y={PRODUCT_ROW_MINUS_Y} className="product-scale-label">{products.message}</text>
+        <text x={TRACK_LEFT + 12} y={PRODUCT_ROW_MINUS_AXIS_Y + 4} className="product-scale-label">{products.message}</text>
       ) : null}
     </g>
   );
+}
+
+// Places a label beside a vertical line, on whichever side has room, so the line
+// never runs through the text and the label never covers the section badge.
+function sideLabelPlacement(lineX: number, text: string, trackRight: number): { x: number; anchor: "start" | "end" } | null {
+  const width = text.length * PRODUCT_LABEL_CHAR_WIDTH;
+  const leftLimit = PRODUCTS_BADGE_RIGHT + PRODUCT_LABEL_GAP;
+  if (lineX + PRODUCT_LABEL_GAP >= leftLimit && lineX + PRODUCT_LABEL_GAP + width <= trackRight) {
+    return { x: lineX + PRODUCT_LABEL_GAP, anchor: "start" };
+  }
+  if (lineX - PRODUCT_LABEL_GAP - width >= leftLimit) {
+    return { x: lineX - PRODUCT_LABEL_GAP, anchor: "end" };
+  }
+  return null;
 }
 
 function drawProductSegment(
@@ -2481,10 +2721,7 @@ function productUpstreamSpan(products: ProductSet): ProductSpan {
 }
 
 function productDisplayDownstreamSpan(products: ProductSet, product: ShiftProduct): ProductSpan {
-  if (products.strand === "-") {
-    return normalizeSpan(product.downstreamStart0, products.slip0 + 1);
-  }
-  return normalizeSpan(products.slip0, product.downstreamEnd0);
+  return normalizeSpan(product.downstreamStart0, product.downstreamEnd0);
 }
 
 function normalizeSpan(start0: number, end0: number): ProductSpan {
@@ -2504,64 +2741,46 @@ function buildCodonFrameRows(
 ): CodonFrameRow[] {
   const seq = sequence.toUpperCase().replaceAll("U", "T").replace(/[^ACGTN]/g, "N");
   if (!seq) return [];
+  if (products.ready && products.reading) return buildReadingCodonRows(products, products.reading, shift, view, seq.length);
 
-  const strand = products.ready ? products.strand : fallbackStrand;
-  const slip0 = products.ready
-    ? products.slip0
-    : clamp(position1 - 1, 0, seq.length - 1);
+  // No product here: the gene's reading frame and the frames one base back and forward.
+  const hasCodingContext = products.frameStartOriented0 != null;
+  const strand = hasCodingContext ? products.strand : fallbackStrand;
+  const slip0 = clamp(position1 - 1, 0, seq.length - 1);
   const orientedSeq = strand === "-" ? reverseComplement(seq) : seq;
   const slipOriented0 = strand === "-" ? seq.length - 1 - slip0 : slip0;
-  const contextStartOriented0 = products.ready
-    ? strand === "-"
-      ? seq.length - products.noShiftEnd0
-      : products.orfStart0
-    : 0;
-  const zeroCodonStart0 = codonStartForPosition(contextStartOriented0, slipOriented0);
+  const zeroCodonStart0 = codonStartForPosition(products.frameStartOriented0 ?? 0, slipOriented0);
+  const cellsFrom = (codonStart0: number) => buildCodonCells({
+    orientedSeq,
+    originalLength: seq.length,
+    strand,
+    centerCodonStart0: codonStart0,
+    siteOriented0: slipOriented0,
+    translationStartOriented0: codonStart0,
+    view,
+  });
   const shiftedRow = (nextShift: -1 | 1): CodonFrameRow => {
-    const product = products.byShift[nextShift];
-    const shiftedStartOriented0 = products.ready
-      ? strand === "-"
-        ? seq.length - product.downstreamEnd0
-        : product.downstreamStart0
-      : slipOriented0 + nextShift + 1;
-    const cells = buildCodonCells({
-      orientedSeq,
-      originalLength: seq.length,
-      strand,
-      centerCodonStart0: shiftedStartOriented0,
-      siteOriented0: slipOriented0,
-      translationStartOriented0: shiftedStartOriented0,
-      view,
-    });
+    const cells = cellsFrom(zeroCodonStart0 + nextShift);
     return {
       key: `shifted-${nextShift}`,
       label: `${nextShift > 0 ? "+" : ""}${nextShift} frame`,
-      detail: products.ready
-        ? nextShift === shift ? "selected downstream reading frame" : "alternate downstream reading frame"
+      detail: hasCodingContext
+        ? "reading frame of this gene; no frameshift product is built here"
         : nextShift === shift ? "selected sequence-relative frame; no upstream ORF" : "alternate sequence-relative frame; no upstream ORF",
       shift: nextShift,
       selected: nextShift === shift,
-      siteCodonComplete: isCompleteCodonAtPosition(shiftedStartOriented0, slipOriented0, seq.length),
+      siteCodonComplete: isCompleteCodonAtPosition(zeroCodonStart0 + nextShift, slipOriented0, seq.length),
       ...codonRowRuler(cells),
       cells,
     };
   };
-
-  const zeroCells = buildCodonCells({
-    orientedSeq,
-    originalLength: seq.length,
-    strand,
-    centerCodonStart0: zeroCodonStart0,
-    siteOriented0: slipOriented0,
-    translationStartOriented0: products.ready ? contextStartOriented0 : zeroCodonStart0,
-    view,
-  });
+  const zeroCells = cellsFrom(zeroCodonStart0);
 
   return [
     {
       key: "zero",
       label: "0 frame",
-      detail: products.ready ? "coding context before frameshift" : "sequence-relative frame; no upstream ORF",
+      detail: hasCodingContext ? "original coding frame" : "sequence-relative frame; no upstream ORF",
       selected: false,
       siteCodonComplete: isCompleteCodonAtPosition(zeroCodonStart0, slipOriented0, seq.length),
       ...codonRowRuler(zeroCells),
@@ -2570,6 +2789,184 @@ function buildCodonFrameRows(
     shiftedRow(-1),
     shiftedRow(1),
   ].filter((row) => row.cells.length > 0);
+}
+
+// Codon rows for a built product. Codons are read along the same gene sequence
+// as the protein, so the letters match it exactly.
+function buildReadingCodonRows(
+  products: ProductSet,
+  reading: ProductReading,
+  shift: -1 | 1,
+  view: ViewWindow,
+  sequenceLength: number
+): CodonFrameRow[] {
+  const { transcript, codingStart, boundary } = reading;
+  const strand = products.strand;
+  const junction1 = products.slip0 + 1;
+  const codons = (fromT: number, toT: number, startT: number) =>
+    transcriptCodonCells(transcript, fromT, toT, strand, sequenceLength, view, junction1, startT);
+  const throughStop = (fromT: number, aaLength: number) => {
+    const endT = fromT + aaLength * 3;
+    return endT + (isStop(transcript.seq.slice(endT, endT + 3)) ? 3 : 0);
+  };
+  const upstreamCells = codons(codingStart, boundary, codingStart);
+  const zeroCells = codons(codingStart, throughStop(codingStart, products.noShiftAa.length), codingStart);
+  const shiftedRow = (nextShift: -1 | 1): CodonFrameRow => {
+    const startT = boundary + nextShift;
+    const cells = [...upstreamCells, ...codons(startT, throughStop(startT, products.byShift[nextShift].downstream.length), startT)];
+    return {
+      key: `shifted-${nextShift}`,
+      label: `${nextShift > 0 ? "+" : ""}${nextShift} frame`,
+      detail: "shared original-frame upstream codons, then shifted downstream codons",
+      shift: nextShift,
+      selected: nextShift === shift,
+      siteCodonComplete: true,
+      ...codonRowRuler(cells),
+      cells,
+    };
+  };
+  return [
+    {
+      key: "zero",
+      label: "0 frame",
+      detail: reading.pieceCount > 1 ? `original coding frame, joined from ${reading.pieceCount} pieces` : "original coding frame",
+      selected: false,
+      siteCodonComplete: true,
+      ...codonRowRuler(zeroCells),
+      cells: zeroCells,
+    },
+    shiftedRow(-1),
+    shiftedRow(1),
+  ].filter((row) => row.cells.length > 0);
+}
+
+// One box per run of genome-adjacent bases: a codon that a junction splits (for
+// example across an intron) is drawn as two boxes, and only the box holding its
+// middle base carries the amino acid.
+function transcriptCodonCells(
+  transcript: ReadingTranscript,
+  fromT: number,
+  toT: number,
+  strand: "+" | "-",
+  sequenceLength: number,
+  view: ViewWindow,
+  junction1: number,
+  translationStartT: number
+): CodonCell[] {
+  const cells: CodonCell[] = [];
+  const genomic1 = (index: number) => strand === "-" ? sequenceLength - transcript.oriented0[index] : transcript.oriented0[index] + 1;
+  const range = (positions: number[]) => {
+    const low = Math.min(...positions);
+    const high = Math.max(...positions);
+    return low === high ? low.toLocaleString() : `${low.toLocaleString()}-${high.toLocaleString()}`;
+  };
+  for (let codonT = Math.max(0, fromT); codonT + 3 <= Math.min(toT, transcript.seq.length); codonT += 3) {
+    const positions = [genomic1(codonT), genomic1(codonT + 1), genomic1(codonT + 2)];
+    if (Math.max(...positions) < view.start || Math.min(...positions) > view.end) continue;
+    const dna = transcript.seq.slice(codonT, codonT + 3);
+    const aa = CODON_TABLE[dna] ?? "X";
+    const parts: number[][] = [];
+    for (let base = 0; base < 3; base += 1) {
+      const current = parts[parts.length - 1];
+      if (current && Math.abs(positions[base] - positions[current[current.length - 1]]) === 1) current.push(base);
+      else parts.push([base]);
+    }
+    const coordLabel = parts.map((part) => range(part.map((base) => positions[base]))).join(" + ")
+      + (parts.length > 1 ? " (codon split across pieces)" : "");
+    parts.forEach((part, partIndex) => {
+      const partPositions = part.map((base) => positions[base]);
+      const carriesAminoAcid = part.includes(1);
+      const partDna = part.map((base) => dna[base]).join("");
+      cells.push({
+        key: `reading:${strand}:${codonT}:${partIndex}`,
+        coordLabel,
+        genomicStart1: Math.min(...partPositions),
+        genomicEnd1: Math.max(...partPositions),
+        relativeLabel: "",
+        dna: partDna,
+        rna: partDna.replaceAll("T", "U"),
+        aa: carriesAminoAcid ? aa : "",
+        isSite: partPositions.includes(junction1),
+        isTranslationStart: codonT === translationStartT,
+        isStop: carriesAminoAcid && aa === "*",
+        strand,
+      });
+    });
+  }
+  return cells;
+}
+
+// Away from the selected site the rows show what is on screen: each annotated
+// coding feature's own frame, plus the frames one base back and forward of it.
+// A record without annotation uses the ORF that a marker placed here would use.
+function buildViewFrameRows(
+  sequence: string,
+  features: AnnotationFeature[],
+  accessionId: string,
+  view: ViewWindow,
+  preferredStrand: "+" | "-"
+): CodonFrameRow[] {
+  const seq = sequence.toUpperCase().replaceAll("U", "T").replace(/[^ACGTN]/g, "N");
+  if (!seq) return [];
+
+  const recordFeatures = featuresForRecord(features, accessionId);
+  const stranded = recordFeatures.filter((feature) => feature.strand === "+" || feature.strand === "-");
+  const cds = stranded.filter((feature) => feature.type === "CDS" || feature.type === "ORF");
+  // A gene row stands in for a coding span only when the record has no CDS rows.
+  const coding = (cds.length > 0 ? cds : stranded.filter((feature) => feature.type === "gene"))
+    .filter((feature) => feature.phaseKnown && feature.end >= view.start && feature.start <= view.end)
+    .sort((a, b) => productStrandRank(a, preferredStrand) - productStrandRank(b, preferredStrand) || a.start - b.start);
+
+  // Each visible base belongs to at most one feature, so overlapping genes never share a cell.
+  const segments: Array<{ strand: "+" | "-"; frameStart0: number; view: ViewWindow }> = [];
+  let free: ViewWindow[] = [view];
+  for (const feature of coding) {
+    const strand = feature.strand === "-" ? "-" : "+";
+    const frameStart0 = (strand === "-" ? seq.length - feature.end : feature.start - 1) + feature.phase;
+    const remaining: ViewWindow[] = [];
+    for (const span of free) {
+      const start = Math.max(span.start, feature.start);
+      const end = Math.min(span.end, feature.end);
+      if (start > end) {
+        remaining.push(span);
+        continue;
+      }
+      segments.push({ strand, frameStart0, view: { start, end } });
+      if (span.start < start) remaining.push({ start: span.start, end: start - 1 });
+      if (end < span.end) remaining.push({ start: end + 1, end: span.end });
+    }
+    free = remaining;
+  }
+
+  const annotated = recordFeatures.some((feature) => isCodingFeature(feature));
+  if (!annotated) {
+    const center = computeProductPreview(
+      seq, Math.round((view.start + view.end) / 2), 1000, [], accessionId, AUTO_PRODUCT_CONTEXT_KEY, preferredStrand
+    );
+    if (center.frameStartOriented0 !== null) {
+      segments.push({ strand: center.strand, frameStart0: center.frameStartOriented0, view });
+    }
+  }
+
+  let reverse: string | null = null;
+  const cellsFor = (shift: -1 | 0 | 1) => segments.flatMap((segment) => buildCodonCells({
+    orientedSeq: segment.strand === "-" ? (reverse ??= reverseComplement(seq)) : seq,
+    originalLength: seq.length,
+    strand: segment.strand,
+    centerCodonStart0: segment.frameStart0 + shift,
+    siteOriented0: -1,
+    translationStartOriented0: shift === 0 ? segment.frameStart0 : -1,
+    view: segment.view,
+  }));
+  const row = (key: string, label: string, detail: string, cells: CodonCell[], shift?: -1 | 1): CodonFrameRow => ({
+    key, label, detail, shift, selected: false, siteCodonComplete: true, ...codonRowRuler(cells), cells,
+  });
+
+  return [
+    row("zero", "0 frame", annotated ? "coding frame of each annotated gene in view" : "frame of the open reading frame at the centre of the view", cellsFor(0)),
+    row("shifted--1", "-1 frame", "one base back from that frame; no site is selected here", cellsFor(-1), -1),
+    row("shifted-1", "+1 frame", "one base forward from that frame; no site is selected here", cellsFor(1), 1),
+  ].filter((frameRow) => frameRow.cells.length > 0);
 }
 
 function codonStartForPosition(frameStart0: number, position0: number) {
@@ -2634,6 +3031,7 @@ function buildCodonCells({
       isSite,
       isTranslationStart,
       isStop: aa === "*",
+      strand,
     });
   }
 
@@ -2806,7 +3204,10 @@ function safeProbability(value: number | undefined) {
 }
 
 
-function computeFrameshiftProducts(
+// Every preview is built the same way: along the gene's pieces in reading order
+// (most genes have one), then the genome after the last piece. A position inside
+// a codon keeps its place; the frame shifts after the codon that holds it.
+function computeProductPreview(
   sequence: string,
   pos1: number,
   searchWindow: number,
@@ -2820,80 +3221,145 @@ function computeFrameshiftProducts(
     return emptyProductSet("Sequence is loading.");
   }
   const slip0 = clamp(pos1 - 1, 0, seq.length - 1);
+  const context = readingContextAt(seq, slip0, searchWindow, features, accessionId, productContextKey, preferredStrand);
+  return typeof context === "string" ? emptyProductSet(context) : computeReadingProducts(seq, slip0, context);
+}
 
-  const resolvedContext = resolveAnnotatedProductContext(
-    features,
-    accessionId,
-    pos1,
-    productContextKey,
-    preferredStrand
+// The gene chosen at the position, with all its pieces unless one piece was picked
+// by hand; without annotation, the open reading frame found upstream. A string
+// says why there is none.
+function readingContextAt(
+  seq: string,
+  slip0: number,
+  searchWindow: number,
+  features: AnnotationFeature[],
+  accessionId: string,
+  productContextKey: string,
+  preferredStrand: "+" | "-"
+): ReadingContext | string {
+  const { feature, explicit } = resolveAnnotatedProductContext(features, accessionId, slip0 + 1, productContextKey, preferredStrand);
+  if (feature && !feature.phaseKnown) {
+    return "This CDS has no valid GFF phase. Its coding frame and fusion are unresolved.";
+  }
+  if (feature && (feature.strand === "+" || feature.strand === "-")) {
+    const pieces = !explicit && feature.pieces
+      ? feature.pieces
+      : [{ start: feature.start, end: feature.end, phase: feature.phase, phaseKnown: feature.phaseKnown }];
+    return { strand: feature.strand, pieces, label: featureTrackName(feature), source: "annotation" };
+  }
+  if (!feature && featuresForRecord(features, accessionId).some((candidate) => isCodingFeature(candidate))) {
+    return "PRF site is outside annotated coding features.";
+  }
+  const minus = preferredStrand === "-";
+  const orfStart0 = findContainingOrfStart(minus ? reverseComplement(seq) : seq, minus ? seq.length - 1 - slip0 : slip0, searchWindow);
+  if (orfStart0 < 0) {
+    return `No upstream ORF found within ${searchWindow.toLocaleString()} nt${minus ? " on the - strand" : ""}.`;
+  }
+  // The ORF's end is not known in advance: it reads on to its first stop.
+  return minus
+    ? { strand: "-", pieces: [{ start: 1, end: seq.length - orfStart0, phase: 0, phaseKnown: true }], label: "upstream ORF (- strand)", source: "orf-search" }
+    : { strand: "+", pieces: [{ start: orfStart0 + 1, end: seq.length, phase: 0, phaseKnown: true }], label: "upstream ORF", source: "orf-search" };
+}
+
+// Joins the pieces in reading order and appends the genome after the last one,
+// so a shifted frame can read past the annotated end to its own stop.
+function buildReadingTranscript(seq: string, pieces: FeaturePiece[], strand: "+" | "-"): ReadingTranscript {
+  const oriented = strand === "-" ? reverseComplement(seq) : seq;
+  const ranges: Array<[number, number]> = pieces.map((piece) => strand === "-"
+    ? [seq.length - piece.end, seq.length - piece.start + 1]
+    : [piece.start - 1, piece.end]);
+  const pieceStarts: number[] = [];
+  let piecesEnd = 0;
+  for (const [from0, to0] of ranges) {
+    pieceStarts.push(piecesEnd);
+    piecesEnd += to0 - from0;
+  }
+  ranges.push([ranges.length ? ranges[ranges.length - 1][1] : 0, seq.length]);
+  const oriented0 = new Int32Array(ranges.reduce((total, [from0, to0]) => total + Math.max(0, to0 - from0), 0));
+  let next = 0;
+  for (const [from0, to0] of ranges) {
+    for (let index = from0; index < to0; index += 1) oriented0[next++] = index;
+  }
+  return { seq: ranges.map(([from0, to0]) => oriented.slice(from0, to0)).join(""), oriented0, pieceStarts, piecesEnd };
+}
+
+// The shared part is the gene's protein up to the codon holding the position;
+// each shifted frame continues from one base back or forward until its first stop.
+function computeReadingProducts(seq: string, slip0: number, context: ReadingContext): ProductSet {
+  const { strand, pieces } = context;
+  const transcript = buildReadingTranscript(seq, pieces, strand);
+  const codingStart = pieces[0].phase;
+  const genomic0 = (index: number) => strand === "-" ? seq.length - 1 - transcript.oriented0[index] : transcript.oriented0[index];
+  // A base shared by two pieces (an annotated slippage) counts at its first appearance.
+  const siteOriented0 = strand === "-" ? seq.length - 1 - slip0 : slip0;
+  const siteT = transcript.oriented0.subarray(0, transcript.piecesEnd).indexOf(siteOriented0);
+  if (siteT < 0) {
+    return emptyProductSet("PRF site is outside the selected coding feature.");
+  }
+  // Without a product, the rows show the reading frame of the piece holding the position.
+  const pieceStartT = transcript.pieceStarts.reduce((found, start) => start <= siteT ? start : found, 0);
+  const pieceFrameT = pieceStartT + (((codingStart - pieceStartT) % 3) + 3) % 3;
+  const unresolved = (message: string, suggestedBoundary1: number | null = null) => unresolvedProductSet(
+    seq.length, strand, transcript.oriented0[pieceFrameT] ?? transcript.oriented0[codingStart], slip0, message, suggestedBoundary1
   );
-  const annotatedContext = resolvedContext.feature;
-  const hasAnnotatedCodingFeatures = featuresForRecord(features, accessionId).some((feature) => isCodingFeature(feature));
-  if (!annotatedContext && hasAnnotatedCodingFeatures) {
-    return emptyProductSet("PRF site is outside annotated coding features.");
+  if (!pieces[0].phaseKnown) {
+    return unresolved("The first piece of this gene has no valid GFF phase, so its joined reading frame is unresolved.");
   }
-
-  const useJoinedContext = !resolvedContext.explicit;
-
-  if (annotatedContext && annotatedContext.strand === "-") {
-    return computeMinusStrandFrameshiftProducts(seq, slip0, annotatedContext, useJoinedContext);
+  if (siteT < codingStart) {
+    // Bases before the first complete codon belong to no codon; offer that codon's end.
+    return {
+      ...unresolved(
+        "This position is before the gene's first complete codon. Reading frames are shown; a fusion needs a codon-end boundary.",
+        codingStart + 2 < transcript.seq.length ? genomic0(codingStart + 2) + 1 : null
+      ),
+      frameStartOriented0: transcript.oriented0[codingStart],
+    };
   }
-
-  if (!annotatedContext && preferredStrand === "-") {
-    return computeHeuristicMinusStrandFrameshiftProducts(seq, slip0, searchWindow);
+  const boundary = codingStart + (Math.floor((siteT - codingStart) / 3) + 1) * 3;
+  if (boundary > transcript.seq.length) {
+    return unresolved("The codon at this position runs past the end of the sequence.");
   }
-
-  const heuristicStart = findContainingOrfStart(seq, slip0, searchWindow);
-  const context = annotatedContext && annotatedContext.strand === "+"
-      ? {
-          start0: (useJoinedContext ? featureContextStart(annotatedContext) : annotatedContext.start) - 1,
-          end0: useJoinedContext ? featureContextEnd(annotatedContext) : annotatedContext.end,
-          displayStart0: annotatedContext.start - 1,
-          displayEnd0: annotatedContext.end,
-          label: featureTrackName(annotatedContext),
-          source: "annotation" as const,
-        }
-    : heuristicStart >= 0
-      ? {
-          start0: heuristicStart,
-          end0: 0,
-          displayStart0: heuristicStart,
-          displayEnd0: 0,
-          label: "upstream ORF",
-          source: "orf-search" as const,
-        }
-      : null;
-
-  if (context === null) {
-    return emptyProductSet(`No upstream ORF found within ${searchWindow.toLocaleString()} nt.`);
+  const upstreamResult = translateToStop(transcript.seq.slice(codingStart, boundary));
+  if (upstreamResult.hitStop) {
+    return unresolved("The original frame reaches a stop codon before this fusion boundary.");
   }
-
-  const noShift = translateToStop(seq.slice(context.start0));
-  const noShiftEnd0 = context.source === "annotation"
-    ? context.end0
-    : context.start0 + noShift.aa.length * 3;
-  const displayNoShiftEnd0 = context.source === "annotation"
-    ? context.displayEnd0
-    : noShiftEnd0;
-  const upstream = translate(seq.slice(context.start0, slip0), false);
+  const upstream = upstreamResult.aa;
+  // The gene's own protein: to its first stop, within its annotated pieces.
+  const noShift = translateToStop(transcript.seq.slice(codingStart, transcript.piecesEnd));
+  // Genome span of letters [fromT, toT); an empty span sits where fromT would begin.
+  const span = (fromT: number, toT: number): ProductSpan => {
+    if (toT <= fromT) {
+      const at0 = fromT < transcript.oriented0.length
+        ? genomic0(fromT) + (strand === "-" ? 1 : 0)
+        : strand === "-" ? 0 : seq.length;
+      return { start0: at0, end0: at0 };
+    }
+    const first = genomic0(fromT);
+    const last = genomic0(toT - 1);
+    return { start0: Math.min(first, last), end0: Math.max(first, last) + 1 };
+  };
+  const zero = span(codingStart, codingStart + noShift.aa.length * 3);
+  const junction0 = genomic0(boundary - 1);
+  const strandNote = strand === "-" ? "; strand -" : "";
+  const contextMeta = context.source === "orf-search"
+    ? `ORF start ${genomic0(codingStart) + 1}${strandNote}`
+    : `${context.label}; feature ${Math.min(...pieces.map((piece) => piece.start))}-${Math.max(...pieces.map((piece) => piece.end))}`
+      + `${pieces.length > 1 ? `; joined from ${pieces.length} pieces` : ""}${strandNote}`;
 
   const buildShiftProduct = (nextShift: -1 | 1): ShiftProduct => {
-    const downstreamStart0 = clamp(slip0 + nextShift + 1, 0, seq.length - 1);
-    const downstreamResult = translateToStop(seq.slice(downstreamStart0));
-    const downstreamEnd0 = downstreamStart0 + downstreamResult.aa.length * 3;
-    const contextMeta = context.source === "annotation"
-      ? `${context.label}; feature ${context.start0 + 1}-${context.end0}`
-      : `ORF start ${context.start0 + 1}`;
+    const startT = boundary + nextShift;
+    const downstreamResult = translateToStop(transcript.seq.slice(startT));
+    const downstream = span(startT, startT + downstreamResult.aa.length * 3);
     return {
       shift: nextShift,
       upstream,
       downstream: downstreamResult.aa,
       fusion: `${upstream}|${downstreamResult.aa}`,
       stopMessage: downstreamResult.hitStop ? "Stopped at the next in-frame stop codon." : "No stop codon before end of sequence.",
-      upstreamMeta: `${contextMeta}; upstream ${upstream.length.toLocaleString()} aa; downstream starts at nt ${downstreamStart0 + 1}.`,
-      downstreamStart0,
-      downstreamEnd0,
+      upstreamMeta: `${contextMeta}; upstream ${upstream.length.toLocaleString()} aa; downstream starts at nt ${strand === "-" ? downstream.end0 : downstream.start0 + 1}.`,
+      downstreamStart0: downstream.start0,
+      downstreamEnd0: downstream.end0,
+      downstreamStartOriented0: startT < transcript.oriented0.length ? transcript.oriented0[startT] : seq.length,
       hitStop: downstreamResult.hitStop,
     };
   };
@@ -2901,141 +3367,46 @@ function computeFrameshiftProducts(
   return {
     ready: true,
     message: "",
-    strand: "+",
-    orfStart0: context.start0,
-    noShiftEnd0,
-    displayOrfStart0: context.displayStart0,
-    displayNoShiftEnd0,
-    slip0,
+    strand,
+    orfStart0: zero.start0,
+    noShiftEnd0: zero.end0,
+    displayOrfStart0: zero.start0,
+    displayNoShiftEnd0: zero.end0,
+    slip0: junction0,
+    sequenceLength: seq.length,
+    frameStartOriented0: transcript.oriented0[codingStart],
+    suggestedBoundary1: null,
+    insideCodonSite1: junction0 === slip0 ? undefined : slip0 + 1,
     noShiftAa: noShift.aa,
     contextLabel: context.label,
     contextSource: context.source,
-    byShift: {
-      [-1]: buildShiftProduct(-1),
-      [1]: buildShiftProduct(1),
-    }
-  };
-}
-
-function computeMinusStrandFrameshiftProducts(
-  seq: string,
-  slip0: number,
-  contextFeature: AnnotationFeature,
-  useJoinedContext = true
-): ProductSet {
-  const rcSeq = reverseComplement(seq);
-  const contextStart0 = (useJoinedContext ? featureContextStart(contextFeature) : contextFeature.start) - 1;
-  const contextEnd0 = useJoinedContext ? featureContextEnd(contextFeature) : contextFeature.end;
-  const displayContextStart0 = contextFeature.start - 1;
-  const displayContextEnd0 = contextFeature.end;
-  const rcContextStart0 = seq.length - contextEnd0;
-  const rcContextEnd0 = seq.length - contextStart0;
-  const rcSlip0 = seq.length - 1 - slip0;
-
-  if (rcSlip0 <= rcContextStart0 || rcSlip0 >= rcContextEnd0) {
-    return emptyProductSet("PRF site is outside the minus-strand coding feature.");
-  }
-
-  const noShift = translateToStop(rcSeq.slice(rcContextStart0, rcContextEnd0));
-  const upstreamNt = trimToCodonBoundary(rcSeq.slice(rcContextStart0, rcSlip0));
-  const upstream = translate(upstreamNt, false);
-  const contextLabel = featureTrackName(contextFeature);
-  const contextMeta = `${contextLabel}; feature ${contextFeature.start}-${contextFeature.end}; strand -`;
-
-  const buildShiftProduct = (nextShift: -1 | 1): ShiftProduct => {
-    const downstreamStartRc0 = clamp(rcSlip0 + nextShift + 1, 0, rcSeq.length - 1);
-    const downstreamResult = translateToStop(rcSeq.slice(downstreamStartRc0));
-    const downstreamEndRc0 = downstreamStartRc0 + downstreamResult.aa.length * 3;
-    const downstreamStart0 = Math.max(0, seq.length - downstreamEndRc0);
-    const downstreamEnd0 = Math.min(seq.length, seq.length - downstreamStartRc0);
-    return {
-      shift: nextShift,
-      upstream,
-      downstream: downstreamResult.aa,
-      fusion: `${upstream}|${downstreamResult.aa}`,
-      stopMessage: downstreamResult.hitStop ? "Stopped at the next in-frame stop codon." : "No stop codon before end of sequence.",
-      upstreamMeta: `${contextMeta}; upstream ${upstream.length.toLocaleString()} aa; downstream starts at nt ${downstreamEnd0}.`,
-      downstreamStart0,
-      downstreamEnd0,
-      hitStop: downstreamResult.hitStop,
-    };
-  };
-
-  return {
-    ready: true,
-    message: "",
-    strand: "-",
-    orfStart0: contextStart0,
-    noShiftEnd0: contextEnd0,
-    displayOrfStart0: displayContextStart0,
-    displayNoShiftEnd0: displayContextEnd0,
-    slip0,
-    noShiftAa: noShift.aa,
-    contextLabel,
-    contextSource: "annotation",
-    byShift: {
-      [-1]: buildShiftProduct(-1),
-      [1]: buildShiftProduct(1),
-    }
-  };
-}
-
-function computeHeuristicMinusStrandFrameshiftProducts(
-  seq: string,
-  slip0: number,
-  searchWindow: number
-): ProductSet {
-  const rcSeq = reverseComplement(seq);
-  const rcSlip0 = seq.length - 1 - slip0;
-  const rcOrfStart0 = findContainingOrfStart(rcSeq, rcSlip0, searchWindow);
-  if (rcOrfStart0 < 0) {
-    return emptyProductSet(`No upstream ORF found within ${searchWindow.toLocaleString()} nt on the - strand.`);
-  }
-
-  const noShift = translateToStop(rcSeq.slice(rcOrfStart0));
-  const rcNoShiftEnd0 = rcOrfStart0 + noShift.aa.length * 3;
-  const contextStart0 = Math.max(0, seq.length - rcNoShiftEnd0);
-  const contextEnd0 = Math.min(seq.length, seq.length - rcOrfStart0);
-  const upstream = translate(rcSeq.slice(rcOrfStart0, rcSlip0), false);
-  const contextLabel = "upstream ORF (- strand)";
-  const orfStart1 = seq.length - rcOrfStart0;
-
-  const buildShiftProduct = (nextShift: -1 | 1): ShiftProduct => {
-    const downstreamStartRc0 = clamp(rcSlip0 + nextShift + 1, 0, rcSeq.length - 1);
-    const downstreamResult = translateToStop(rcSeq.slice(downstreamStartRc0));
-    const downstreamEndRc0 = downstreamStartRc0 + downstreamResult.aa.length * 3;
-    const downstreamStart0 = Math.max(0, seq.length - downstreamEndRc0);
-    const downstreamEnd0 = Math.min(seq.length, seq.length - downstreamStartRc0);
-    return {
-      shift: nextShift,
-      upstream,
-      downstream: downstreamResult.aa,
-      fusion: `${upstream}|${downstreamResult.aa}`,
-      stopMessage: downstreamResult.hitStop ? "Stopped at the next in-frame stop codon." : "No stop codon before end of sequence.",
-      upstreamMeta: `ORF start near nt ${orfStart1}; strand -; upstream ${upstream.length.toLocaleString()} aa; downstream starts at nt ${downstreamEnd0}.`,
-      downstreamStart0,
-      downstreamEnd0,
-      hitStop: downstreamResult.hitStop,
-    };
-  };
-
-  return {
-    ready: true,
-    message: "",
-    strand: "-",
-    orfStart0: contextStart0,
-    noShiftEnd0: contextEnd0,
-    displayOrfStart0: contextStart0,
-    displayNoShiftEnd0: contextEnd0,
-    slip0,
-    noShiftAa: noShift.aa,
-    contextLabel,
-    contextSource: "orf-search",
+    reading: {
+      transcript,
+      codingStart,
+      boundary,
+      pieceCount: pieces.length,
+      coverage: transcriptCoverage(transcript, strand, seq.length),
+    },
     byShift: {
       [-1]: buildShiftProduct(-1),
       [1]: buildShiftProduct(1),
     },
   };
+}
+
+function transcriptCoverage(transcript: ReadingTranscript, strand: "+" | "-", sequenceLength: number) {
+  const intervals: Array<{ start1: number; end1: number }> = [];
+  for (let index = 0; index < transcript.oriented0.length; index += 1) {
+    const position1 = strand === "-" ? sequenceLength - transcript.oriented0[index] : transcript.oriented0[index] + 1;
+    const last = intervals[intervals.length - 1];
+    if (last && position1 >= last.start1 - 1 && position1 <= last.end1 + 1) {
+      last.start1 = Math.min(last.start1, position1);
+      last.end1 = Math.max(last.end1, position1);
+    } else {
+      intervals.push({ start1: position1, end1: position1 });
+    }
+  }
+  return intervals.sort((a, b) => a.start1 - b.start1);
 }
 
 function emptyProductSet(message: string): ProductSet {
@@ -3046,6 +3417,7 @@ function emptyProductSet(message: string): ProductSet {
     fusion: "",
     stopMessage: "",
     upstreamMeta: "",
+    downstreamStartOriented0: 0,
     downstreamStart0: 0,
     downstreamEnd0: 0,
     hitStop: false,
@@ -3060,6 +3432,9 @@ function emptyProductSet(message: string): ProductSet {
     displayOrfStart0: 0,
     displayNoShiftEnd0: 0,
     slip0: 0,
+    sequenceLength: 0,
+    frameStartOriented0: null,
+    suggestedBoundary1: null,
     noShiftAa: "",
     contextLabel: "",
     contextSource: null,
@@ -3067,6 +3442,22 @@ function emptyProductSet(message: string): ProductSet {
       [-1]: emptyShift(-1),
       [1]: emptyShift(1),
     }
+  };
+}
+
+// No product at this position: the reported position and the frame used for the
+// reading-frame rows, plus a codon end to jump to where that helps.
+function unresolvedProductSet(
+  length: number,
+  strand: "+" | "-",
+  frameStart0: number,
+  site0: number,
+  message: string,
+  suggestedBoundary1: number | null = null
+): ProductSet {
+  return {
+    ...emptyProductSet(message),
+    strand, slip0: site0, sequenceLength: length, frameStartOriented0: frameStart0, suggestedBoundary1,
   };
 }
 
@@ -3092,10 +3483,12 @@ function productContextCandidatesAtPosition(
   return featuresForRecord(features, accessionId)
     .filter((feature) => isCodingFeature(feature))
     .filter((feature) => feature.start <= position && feature.end >= position)
+    // A CDS beats a gene row and a one-piece gene beats a joined one, as in the
+    // Python export; the choice depends only on which genes cover the position.
     .sort((a, b) => (
       productStrandRank(a, preferredStrand) - productStrandRank(b, preferredStrand)
-      || productContextRank(a, position) - productContextRank(b, position)
       || productTypeRank(a) - productTypeRank(b)
+      || productPieceRank(a) - productPieceRank(b)
       || productContextTransitionRank(a) - productContextTransitionRank(b)
       || featureLengthNt(b) - featureLengthNt(a)
       || a.start - b.start
@@ -3141,7 +3534,7 @@ function overlapContextTooltipContent(
     lines: [
       `site ${position.toLocaleString()} lies within overlapping CDS annotations`,
       `${prefix}: ${selected.label}`,
-      "auto keeps the earlier product through the overlap, then switches after that product ends",
+      "auto prefers a gene annotated in one piece, then keeps the earlier product through the overlap",
       "click an overlapping protein/CDS bar to override the auto context for this site",
     ],
   };
@@ -3178,18 +3571,6 @@ function clickedOverlapContextChoice(options: ProductContextOption[], feature: A
     ?? null;
 }
 
-function featureContextStart(feature: AnnotationFeature) {
-  return feature.contextStart ?? feature.start;
-}
-
-function featureContextEnd(feature: AnnotationFeature) {
-  return feature.contextEnd ?? feature.end;
-}
-
-function productContextRank(feature: AnnotationFeature, position: number) {
-  return feature.start < position && feature.end > position ? 0 : 1;
-}
-
 function productStrandRank(feature: AnnotationFeature, preferredStrand: "+" | "-") {
   if (feature.strand === preferredStrand) return 0;
   if (feature.strand === "+" || feature.strand === "-") return 1;
@@ -3201,6 +3582,12 @@ function productContextTransitionRank(feature: AnnotationFeature) {
   return feature.end;
 }
 
+// Where a gene in one piece also covers the site, it is the context; a gene split
+// into pieces is joined only where nothing simpler covers the position.
+function productPieceRank(feature: AnnotationFeature) {
+  return (feature.segmentCount ?? 1) > 1 ? 1 : 0;
+}
+
 function productTypeRank(feature: AnnotationFeature) {
   if (feature.type === "CDS" || feature.type === "ORF") return 0;
   if (feature.type === "gene") return 1;
@@ -3208,15 +3595,20 @@ function productTypeRank(feature: AnnotationFeature) {
 }
 
 function findContainingOrfStart(seq: string, slip0: number, searchWindow: number) {
-  const frame = slip0 % 3;
-  const searchStart = Math.max(frame, slip0 - searchWindow + ((frame - (slip0 - searchWindow)) % 3 + 3) % 3);
-  let currentStart = -1;
-  for (let i = searchStart; i + 2 < slip0; i += 3) {
-    const codon = seq.slice(i, i + 3);
-    if (codon === "ATG" && currentStart < 0) currentStart = i;
-    if (currentStart >= 0 && isStop(codon)) currentStart = -1;
+  const starts: number[] = [];
+  const lower = Math.max(0, slip0 - searchWindow);
+  for (let frame = 0; frame < 3; frame += 1) {
+    const searchStart = lower + ((frame - lower) % 3 + 3) % 3;
+    let currentStart = -1;
+    for (let i = searchStart; i <= slip0 && i + 2 < seq.length; i += 3) {
+      const codon = seq.slice(i, i + 3);
+      if (codon === "ATG" && currentStart < 0) currentStart = i;
+      if (currentStart >= 0 && isStop(codon)) currentStart = -1;
+    }
+    if (currentStart >= 0) starts.push(currentStart);
   }
-  return currentStart;
+  // Explicit heuristic: prefer the longest upstream ATG ORF within the window.
+  return starts.length ? Math.min(...starts) : -1;
 }
 
 function translate(nt: string, stopAtStop: boolean) {
@@ -3239,11 +3631,6 @@ function translateToStop(nt: string) {
   return { aa, hitStop: false };
 }
 
-function trimToCodonBoundary(nt: string) {
-  const trim = nt.length % 3;
-  return trim ? nt.slice(0, -trim) : nt;
-}
-
 function positionStepBase(anchor: number) {
   return ((Math.round(anchor) - 1) % POSITION_STEP_NT + POSITION_STEP_NT) % POSITION_STEP_NT + 1;
 }
@@ -3255,9 +3642,9 @@ function snapPositionToCodonStep(position: number, anchor: number, length: numbe
   return clamp(snapped, 1, length);
 }
 
-function frameLabelForShift(slip0: number, shift: -1 | 1, strand: "+" | "-" = "+") {
-  const frame = ((slip0 + shift + 1) % 3 + 3) % 3;
-  return `${strand}${frame + 1}`;
+function frameLabelForShift(products: ProductSet, shift: -1 | 1) {
+  const frame = ((products.byShift[shift].downstreamStartOriented0 % 3) + 3) % 3;
+  return `${products.strand}${frame + 1}`;
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -3561,14 +3948,17 @@ function emptyTooltipContent(position: number): TooltipContent {
 
 function featureTooltipContent(feature: AnnotationFeature, position: number, sequence: string): TooltipContent {
   const ntSequence = featureSequence(feature, sequence);
-  const aaSequence = ntSequence ? translate(ntSequence, false) : "";
+  const aaSequence = ntSequence && feature.phaseKnown ? translate(ntSequence.slice(feature.phase), false) : "";
   const lines = [featureTrackName(feature)];
-  const offset = featureOffsetAtPosition(feature, position);
-  const codonIndex = offset > 0 ? Math.floor((offset - 1) / 3) + 1 : null;
-  lines.push(`${feature.type}, ${feature.strand} strand, frame ${featureReadingFrameLabel(feature)}`);
+  // Count codons from the first complete codon, so the number is the protein's residue number.
+  const codingOffset = featureOffsetAtPosition(feature, position) - (feature.phaseKnown ? feature.phase : 0);
+  const residue = codingOffset > 0 ? Math.floor((codingOffset - 1) / 3) + 1 : null;
+  lines.push(`${feature.type}, ${feature.strand} strand, frame ${featureReadingFrameLabel(feature, sequence.length)}`);
   lines.push(aaSequence ? `Protein sequence ${compactSequence(aaSequence, 72)}` : "Protein sequence unavailable");
   lines.push(`${aaSequence.length.toLocaleString()} amino acids`);
-  if (codonIndex) lines.push(`cursor is near codon ${codonIndex.toLocaleString()}`);
+  if (residue && residue <= aaSequence.length) {
+    lines.push(`under the cursor: amino acid ${residue.toLocaleString()} of ${aaSequence.length.toLocaleString()} (${aaSequence[residue - 1]})`);
+  }
   return {
     identity: `feature:${featureIdentity(feature)}:${position}`,
     kind: "feature",
@@ -3615,7 +4005,7 @@ function productTooltipContent(
     {
       key: "minus-downstream",
       label: `${frameshiftShiftLabel(-1)} downstream portion`,
-      detail: `new frame ${frameLabelForShift(products.slip0, -1, products.strand)} after ${frameshiftShiftLabel(-1)}`,
+      detail: `new frame ${frameLabelForShift(products, -1)} after ${frameshiftShiftLabel(-1)}`,
       start0: minusDownstreamSpan.start0,
       end0: minusDownstreamSpan.end0,
       translatedStart0: products.byShift[-1].downstreamStart0,
@@ -3638,7 +4028,7 @@ function productTooltipContent(
     {
       key: "plus-downstream",
       label: `${frameshiftShiftLabel(1)} downstream portion`,
-      detail: `new frame ${frameLabelForShift(products.slip0, 1, products.strand)} after ${frameshiftShiftLabel(1)}`,
+      detail: `new frame ${frameLabelForShift(products, 1)} after ${frameshiftShiftLabel(1)}`,
       start0: plusDownstreamSpan.start0,
       end0: plusDownstreamSpan.end0,
       translatedStart0: products.byShift[1].downstreamStart0,
@@ -3756,7 +4146,7 @@ function parseGffFeatures(text: string): AnnotationFeature[] {
     const fields = line.split("\t");
     if (fields.length < 9) continue;
 
-    const [seqid, , type, rawStart, rawEnd, , rawStrand, , rawAttributes] = fields;
+    const [seqid, , type, rawStart, rawEnd, , rawStrand, rawPhase, rawAttributes] = fields;
     if (type === "source") continue;
     const start = Number(rawStart);
     const end = Number(rawEnd);
@@ -3783,6 +4173,8 @@ function parseGffFeatures(text: string): AnnotationFeature[] {
       label,
       product,
       groupKey,
+      phase: type === "CDS" && /^[012]$/.test(rawPhase) ? Number(rawPhase) : 0,
+      phaseKnown: type !== "CDS" || /^[012]$/.test(rawPhase),
       isRibosomalSlippage,
       continuesLeft: false,
       continuesRight: false,
@@ -3818,8 +4210,14 @@ function isCodingFeatureType(type: string) {
 }
 
 function isSharedSlippageLeadIn(feature: AnnotationFeature, features: AnnotationFeature[]) {
-  if (!feature.isRibosomalSlippage || !feature.continuesRight || feature.continuesLeft) return false;
+  if (!feature.isRibosomalSlippage) return false;
   if (feature.type !== "CDS" && feature.type !== "ORF") return false;
+  // The lead-in is the piece read first: leftmost on the + strand, rightmost on the - strand.
+  const minus = feature.strand === "-";
+  const readFirst = minus
+    ? feature.continuesLeft && !feature.continuesRight
+    : feature.continuesRight && !feature.continuesLeft;
+  if (!readFirst) return false;
 
   return features.some((candidate) => (
     candidate !== feature
@@ -3827,8 +4225,9 @@ function isSharedSlippageLeadIn(feature: AnnotationFeature, features: Annotation
     && !candidate.isRibosomalSlippage
     && candidate.seqid === feature.seqid
     && candidate.strand === feature.strand
-    && candidate.start === feature.start
-    && candidate.end >= feature.end
+    && (minus
+      ? candidate.end === feature.end && candidate.start <= feature.start
+      : candidate.start === feature.start && candidate.end >= feature.end)
   ));
 }
 
@@ -3845,11 +4244,11 @@ function markSplitFeatureContinuations(features: AnnotationFeature[]) {
   for (const group of groups.values()) {
     if (group.length < 2) continue;
     group.sort((a, b) => a.start - b.start || a.end - b.end);
-    const groupStart = Math.min(...group.map((feature) => feature.start));
-    const groupEnd = Math.max(...group.map((feature) => feature.end));
+    const readingOrder = group[0].strand === "-" ? [...group].reverse() : group;
+    const pieces = readingOrder.map((piece) => ({ start: piece.start, end: piece.end, phase: piece.phase, phaseKnown: piece.phaseKnown }));
     for (const feature of group) {
-      feature.contextStart = groupStart;
-      feature.contextEnd = groupEnd;
+      feature.segmentCount = group.length;
+      feature.pieces = pieces;
     }
     for (let index = 0; index < group.length - 1; index += 1) {
       const current = group[index];
@@ -3877,7 +4276,7 @@ function firstPresent(attributes: Record<string, string>, keys: string[]) {
   return "";
 }
 
-function buildVisibleFeatures(features: AnnotationFeature[], accessionId: string, view: ViewWindow, trackRight = TRACK_RIGHT) {
+function buildVisibleFeatures(features: AnnotationFeature[], accessionId: string, view: ViewWindow, trackRight = TRACK_RIGHT, sequenceLength = 0) {
   const projectedFeatures = featuresForRecord(features, accessionId)
     .filter((feature) => featureRow(feature) !== null)
     .filter((feature) => featureDisplayEnd(feature) >= view.start && featureDisplayStart(feature) <= view.end)
@@ -3894,7 +4293,7 @@ function buildVisibleFeatures(features: AnnotationFeature[], accessionId: string
       return {
         ...feature,
         row: feature.strand === "-" ? "-" as const : "+" as const,
-        frame: featureFrame(feature),
+        frame: featureFrame(feature, sequenceLength),
         lane: 0,
         x: bounds.x,
         width: bounds.width,
@@ -4105,9 +4504,9 @@ function isCodingFeature(feature: AnnotationFeature) {
   return feature.type === "CDS" || feature.type === "ORF" || feature.type === "gene";
 }
 
-function featureFrame(feature: AnnotationFeature): 0 | 1 | 2 {
-  const anchor = feature.strand === "-" ? feature.end : feature.start;
-  return ((anchor - 1) % 3) as 0 | 1 | 2;
+function featureFrame(feature: AnnotationFeature, sequenceLength: number): 0 | 1 | 2 {
+  const anchor0 = feature.strand === "-" ? sequenceLength - feature.end : feature.start - 1;
+  return (((anchor0 + feature.phase) % 3 + 3) % 3) as 0 | 1 | 2;
 }
 
 function featureDisplayName(feature: Pick<AnnotationFeature, "label" | "product" | "type" | "strand" | "start" | "end">) {
@@ -4117,9 +4516,10 @@ function featureDisplayName(feature: Pick<AnnotationFeature, "label" | "product"
   return `${name} (${feature.type}, ${feature.strand} ${feature.start.toLocaleString()}-${feature.end.toLocaleString()})`;
 }
 
-function featureReadingFrameLabel(feature: AnnotationFeature) {
-  if (feature.strand === "+") return `+${featureFrame(feature) + 1}`;
-  if (feature.strand === "-") return `-${featureFrame(feature) + 1}`;
+function featureReadingFrameLabel(feature: AnnotationFeature, sequenceLength: number) {
+  if (!feature.phaseKnown) return "unavailable";
+  if (feature.strand === "+") return `+${featureFrame(feature, sequenceLength) + 1}`;
+  if (feature.strand === "-") return sequenceLength ? `-${featureFrame(feature, sequenceLength) + 1}` : "unavailable";
   return ".";
 }
 
