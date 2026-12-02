@@ -29,8 +29,7 @@ export default function HelpPage() {
         </ol>
         <p className="help-note">
           The test buttons load the full Influenza A genome (all segments), the full SARS-CoV-2 genome, and a Nanovirus no-PRF control.
-          Each loads with its NCBI RefSeq annotation GFF attached as gene context; its candidates still come from the model.
-          Clear the annotation to run the sequence without it.
+          Each runs exactly like a FASTA you paste yourself, with the run options you choose, including Prokka annotation.
         </p>
       </section>
 
